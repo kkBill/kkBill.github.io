@@ -34,16 +34,11 @@
 &lt;/ul&gt;
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;p&gt;&lt;img alt=&#34;AgentTrace: &lt;a href=\&#34;https://arxiv.org/abs/2602.10133\&#34;&gt;https://arxiv.org/abs/2602.10133&lt;/a&gt;&#34; loading=&#34;lazy&#34; src=&#34;https://kkbill.github.io/posts/harness-engineering-06-observability/images/image01.png&#34;&gt;
-&lt;em&gt;引用 AgentTrace: &lt;a href=&#34;https://arxiv.org/abs/2602.10133&#34;&gt;https://arxiv.org/abs/2602.10133&lt;/a&gt;&lt;/em&gt;&lt;/p&gt;
+&lt;p&gt;&lt;img alt=&#34;AgentTrace 从运行时插桩到日志采集、存储和可视化的流程&#34; loading=&#34;lazy&#34; src=&#34;https://kkbill.github.io/posts/harness-engineering-06-observability/images/image01.png&#34;&gt;&lt;/p&gt;
+&lt;p&gt;&lt;em&gt;图片引自 &lt;a href=&#34;https://arxiv.org/abs/2602.10133&#34;&gt;AgentTrace 论文图 1&lt;/a&gt;&lt;/em&gt;&lt;/p&gt;
 &lt;p&gt;在看可观测性相关的内容时，以及平时与同事的交流中，发现大家对 trace 和 trajectory 这两个词常常混着用，宏观上它们应该是同义的，但不太能区分两者间细微的差异。故在此做一个记录与说明。&lt;/p&gt;
 &lt;blockquote&gt;
-&lt;p&gt;&lt;strong&gt;Trace vs. Trajectory&lt;/strong&gt;&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;Trace：其核心释义是“痕迹”**。**在计算机科学中，它侧重于日志记录和程序执行流的复现。它像是一份详尽的“账单”，记录了系统在每一个微观瞬间发生了什么。&lt;/li&gt;
-&lt;li&gt;Trajectory：其核心释义是“物体移动的路径”，也就是“轨迹”。在智能体语境中，它侧重于“动作的演进过程”，展示了智能体如何从起点状态逐步移动到终点状态，强调的是宏观的连贯性和方向性。&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;总结，Trace 是构建 Trajectory 的基础。没有详尽的 Trace 捕捉，就无法抽象出准确的 Trajectory；而 Trajectory 是对 Trace 数据的高级叙事化表达。&lt;/p&gt;</description>
+&lt;p&gt;&lt;strong&gt;Trace vs. Trajectory&lt;/strong&gt;&lt;/p&gt;</description>
     </item>
   </channel>
 </rss>
