@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>DSpark on kkBill&#39;s Blog</title>
+    <link>https://kkbill.github.io/tags/dspark/</link>
+    <description>Recent content in DSpark on kkBill&#39;s Blog</description>
+    <generator>Hugo</generator>
+    <language>en</language>
+    <lastBuildDate>Sat, 22 Aug 2026 10:08:47 +0800</lastBuildDate>
+    <atom:link href="https://kkbill.github.io/tags/dspark/index.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>DSpark 论文解读</title>
+      <link>https://kkbill.github.io/posts/dspark/</link>
+      <pubDate>Sat, 22 Aug 2026 10:08:47 +0800</pubDate>
+      <guid>https://kkbill.github.io/posts/dspark/</guid>
+      <description>&lt;blockquote&gt;
+&lt;p&gt;论文：&lt;a href=&#34;https://arxiv.org/abs/2607.05147&#34;&gt;&lt;i&gt;DSpark: Confidence-Scheduled Speculative Decoding with Semi-Autoregressive Generation&lt;/i&gt;&lt;/a&gt;&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2 id=&#34;0-符号说明&#34;&gt;0. 符号说明&lt;/h2&gt;
+&lt;table&gt;
+  &lt;thead&gt;
+      &lt;tr&gt;
+          &lt;th&gt;英文/符号&lt;/th&gt;
+          &lt;th&gt;译文&lt;/th&gt;
+          &lt;th&gt;精确定义或阅读提醒&lt;/th&gt;
+      &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+      &lt;tr&gt;
+          &lt;td&gt;target model / $M_t$&lt;/td&gt;
+          &lt;td&gt;目标模型&lt;/td&gt;
+          &lt;td&gt;决定最终输出分布并负责并行验证的完整模型&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;draft model / $M_d$&lt;/td&gt;
+          &lt;td&gt;草稿模型&lt;/td&gt;
+          &lt;td&gt;只提出暂定候选，不直接决定最终输出&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;anchor / bonus token&lt;/td&gt;
+          &lt;td&gt;-&lt;/td&gt;
+          &lt;td&gt;论文把二者交替使用：上一轮最后的 Target token 即下一轮的 anchor&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;correction token&lt;/td&gt;
+          &lt;td&gt;修正 token&lt;/td&gt;
+          &lt;td&gt;首次拒绝时由残差分布得到；论文有时也把轮末 Target token 统一视作 bonus/anchor&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;$\gamma$&lt;/td&gt;
+          &lt;td&gt;最大草稿长度&lt;/td&gt;
+          &lt;td&gt;每请求一轮最多提出的草稿 token 数；DSpark 输入长度为 anchor + $\gamma-1$ masks&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;$\ell_r$&lt;/td&gt;
+          &lt;td&gt;请求 $r$ 的计划验证长度&lt;/td&gt;
+          &lt;td&gt;scheduler 真正保留并送给 Target 的草稿 token 数&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;$c_{r,k}$&lt;/td&gt;
+          &lt;td&gt;条件接受概率&lt;/td&gt;
+          &lt;td&gt;前 $k-1$ 个均接受时，第 $k$ 个也接受的概率&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;$a_{r,k}$&lt;/td&gt;
+          &lt;td&gt;前缀存活概率&lt;/td&gt;
+          &lt;td&gt;$\prod_{i\le k}c_{r,i}$，也是扩展一个验证位置的期望边际收益&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;$\tau$&lt;/td&gt;
+          &lt;td&gt;接受/推进长度&lt;/td&gt;
+          &lt;td&gt;式 (1) 为每轮推进量；Algorithm 1 中复用为全 batch 期望推进 token 总数，均含每请求保底 Target token&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;$\mathrm{SPS}(B)$&lt;/td&gt;
+          &lt;td&gt;每秒 step 数&lt;/td&gt;
+          &lt;td&gt;针对 Target 验证 token batch 大小 $B$ 的 profile 容量曲线，不是 token/s&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;$\Theta$&lt;/td&gt;
+          &lt;td&gt;期望系统 token 吞吐&lt;/td&gt;
+          &lt;td&gt;$\tau\,\mathrm{SPS}(B)$，单位 token/s&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;prefix survival&lt;/td&gt;
+          &lt;td&gt;前缀存活&lt;/td&gt;
+          &lt;td&gt;位置 $1\ldots k$ 全部通过，而非位置 $k$ 孤立通过&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;suffix decay&lt;/td&gt;
+          &lt;td&gt;后缀衰减&lt;/td&gt;
+          &lt;td&gt;草稿位置越靠后，条件接受率快速下降&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;multi-modal collision&lt;/td&gt;
+          &lt;td&gt;多峰模式碰撞&lt;/td&gt;
+          &lt;td&gt;多条概率模式被不一致拼接，不是多媒体“多模态”&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;STS&lt;/td&gt;
+          &lt;td&gt;顺序温度缩放&lt;/td&gt;
+          &lt;td&gt;从左到右校准累计前缀概率，同时保持排序&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;accepted length&lt;/td&gt;
+          &lt;td&gt;接受长度&lt;/td&gt;
+          &lt;td&gt;被 Target 接受的草稿token长度，论文实验默认包含 Target 生成的 bonus token&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;verification length/budget&lt;/td&gt;
+          &lt;td&gt;验证长度/预算&lt;/td&gt;
+          &lt;td&gt;送入 Target 的候选token长度&lt;/td&gt;
+      &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+&lt;h2 id=&#34;1-引言&#34;&gt;1. 引言&lt;/h2&gt;
+&lt;p&gt;LLM 以自回归方式生成文本，推理时延与输出长度成正比。由此导致的 GPU 利用率偏低和较长的用户感知等待时间，构成了生产级 LLM 服务的一项主要瓶颈，尤其是在实时对话助手、多轮智能体工作流等对时延敏感的场景中。投机解码提供了一种解决方案：轻量级草稿模型先提出一个候选 token 块，目标模型再通过拒绝采样，在一次前向传播中验证整个候选块，接受与目标分布一致的最长前缀，并追加一个bonus token。由于验证过程可以并行完成，并且接受规则能够精确保持目标分布，投机解码可以在不损失生成质量的前提下加速生成。&lt;/p&gt;</description>
+    </item>
+  </channel>
+</rss>

@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>DFlash on kkBill&#39;s Blog</title>
+    <link>https://kkbill.github.io/tags/dflash/</link>
+    <description>Recent content in DFlash on kkBill&#39;s Blog</description>
+    <generator>Hugo</generator>
+    <language>en</language>
+    <lastBuildDate>Sat, 15 Aug 2026 22:45:12 +0800</lastBuildDate>
+    <atom:link href="https://kkbill.github.io/tags/dflash/index.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>DFlash 论文解读</title>
+      <link>https://kkbill.github.io/posts/dflash/</link>
+      <pubDate>Sat, 15 Aug 2026 22:45:12 +0800</pubDate>
+      <guid>https://kkbill.github.io/posts/dflash/</guid>
+      <description>&lt;blockquote&gt;
+&lt;p&gt;论文：&lt;a href=&#34;https://arxiv.org/pdf/2602.06036&#34;&gt;DFlash: Block Diffusion for Flash Speculative Decoding&lt;/a&gt;&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2 id=&#34;0-术语表&#34;&gt;0. 术语表&lt;/h2&gt;
+&lt;table&gt;
+  &lt;thead&gt;
+      &lt;tr&gt;
+          &lt;th&gt;英文&lt;/th&gt;
+          &lt;th&gt;本文译法&lt;/th&gt;
+          &lt;th&gt;说明&lt;/th&gt;
+      &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+      &lt;tr&gt;
+          &lt;td&gt;target model&lt;/td&gt;
+          &lt;td&gt;目标模型&lt;/td&gt;
+          &lt;td&gt;最终决定输出、负责并行验证的强自回归 LLM&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;draft model&lt;/td&gt;
+          &lt;td&gt;草稿模型&lt;/td&gt;
+          &lt;td&gt;只提出候选的 draft token，不直接决定最终输出&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;acceptance length&lt;/td&gt;
+          &lt;td&gt;接受长度&lt;/td&gt;
+          &lt;td&gt;论文符号 $\tau$；每轮平均提交 token 数，包含 Target bonus token&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;bonus token&lt;/td&gt;
+          &lt;td&gt;奖励 token&lt;/td&gt;
+          &lt;td&gt;Target 验证时额外产生、用于锚定下一轮的干净 token&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;block diffusion&lt;/td&gt;
+          &lt;td&gt;块扩散&lt;/td&gt;
+          &lt;td&gt;以 token block 为单位进行 mask/denoise，并保留块间自回归结构&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;anchor token&lt;/td&gt;
+          &lt;td&gt;锚点 token&lt;/td&gt;
+          &lt;td&gt;每个训练/推理块首部的干净 token&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;masked block&lt;/td&gt;
+          &lt;td&gt;掩码块&lt;/td&gt;
+          &lt;td&gt;由 anchor 与后续 mask 一同构成的、供一次并行预测的块&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;context feature&lt;/td&gt;
+          &lt;td&gt;上下文特征&lt;/td&gt;
+          &lt;td&gt;从多个 Target 层隐藏状态融合出的紧凑条件表示&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;KV injection&lt;/td&gt;
+          &lt;td&gt;KV 注入&lt;/td&gt;
+          &lt;td&gt;把 Target 上下文经每个 draft 层的 K/V 投影加入注意力，如 DFlash&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;input fusion&lt;/td&gt;
+          &lt;td&gt;输入融合&lt;/td&gt;
+          &lt;td&gt;只在 draft 输入处把 Target 特征与 token embedding 融合，如 EAGLE-3&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;drafting cost&lt;/td&gt;
+          &lt;td&gt;草拟开销&lt;/td&gt;
+          &lt;td&gt;每轮提出候选所花的时间 $T_{\text{draft}}$&lt;/td&gt;
+      &lt;/tr&gt;
+      &lt;tr&gt;
+          &lt;td&gt;verification cost&lt;/td&gt;
+          &lt;td&gt;验证开销&lt;/td&gt;
+          &lt;td&gt;Target 一次并行检查候选所花的时间 $T_{\text{verify}}$&lt;/td&gt;
+      &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+&lt;h2 id=&#34;1-引言&#34;&gt;1. 引言&lt;/h2&gt;
+&lt;p&gt;投机解码使用一个轻量级 Draft 模型来推测多个 token，随后由较大的 Target 模型并行验证这些 token。尽管这种方法能够实现无损加速，但当前最先进的方法（如，EAGLE-3 等）仍依赖&lt;b&gt;自回归草稿模型&lt;/b&gt;。这种串行草拟过程效率低下，也容易发生误差累积。&lt;/p&gt;</description>
+    </item>
+  </channel>
+</rss>

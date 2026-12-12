@@ -6,12 +6,87 @@
     <changefreq>weekly</changefreq>
     <priority>0.5</priority>
   </url><url>
-    <loc>https://kkbill.github.io/tags/agent/</loc>
-    <lastmod>2026-06-27T17:52:52+08:00</lastmod>
+    <loc>https://kkbill.github.io/categories/</loc>
+    <lastmod>2026-08-30T17:50:46+08:00</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.5</priority>
   </url><url>
-    <loc>https://kkbill.github.io/categories/</loc>
+    <loc>https://kkbill.github.io/tags/deepseek/</loc>
+    <lastmod>2026-08-30T17:50:46+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/tags/inference/</loc>
+    <lastmod>2026-08-30T17:50:46+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/</loc>
+    <lastmod>2026-08-30T17:50:46+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/categories/llm/</loc>
+    <lastmod>2026-08-30T17:50:46+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/tags/llm/</loc>
+    <lastmod>2026-08-30T17:50:46+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/tags/mtp/</loc>
+    <lastmod>2026-08-30T17:50:46+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/posts/mtp/</loc>
+    <lastmod>2026-08-30T17:50:46+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/posts/</loc>
+    <lastmod>2026-08-30T17:50:46+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/tags/speculative-decoding/</loc>
+    <lastmod>2026-08-30T17:50:46+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/tags/</loc>
+    <lastmod>2026-08-30T17:50:46+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/tags/dspark/</loc>
+    <lastmod>2026-08-22T10:08:47+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/posts/dspark/</loc>
+    <lastmod>2026-08-22T10:08:47+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/tags/dflash/</loc>
+    <lastmod>2026-08-15T22:45:12+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/posts/dflash/</loc>
+    <lastmod>2026-08-15T22:45:12+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/posts/speculative-decoding-proof/</loc>
+    <lastmod>2026-08-09T13:56:08+08:00</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.5</priority>
+  </url><url>
+    <loc>https://kkbill.github.io/tags/agent/</loc>
     <lastmod>2026-06-27T17:52:52+08:00</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.5</priority>
@@ -21,42 +96,12 @@
     <changefreq>weekly</changefreq>
     <priority>0.5</priority>
   </url><url>
-    <loc>https://kkbill.github.io/tags/inference/</loc>
-    <lastmod>2026-06-27T17:52:52+08:00</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.5</priority>
-  </url><url>
-    <loc>https://kkbill.github.io/</loc>
-    <lastmod>2026-06-27T17:52:52+08:00</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.5</priority>
-  </url><url>
     <loc>https://kkbill.github.io/tags/kv-cache/</loc>
     <lastmod>2026-06-27T17:52:52+08:00</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.5</priority>
   </url><url>
-    <loc>https://kkbill.github.io/categories/llm/</loc>
-    <lastmod>2026-06-27T17:52:52+08:00</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.5</priority>
-  </url><url>
-    <loc>https://kkbill.github.io/tags/llm/</loc>
-    <lastmod>2026-06-27T17:52:52+08:00</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.5</priority>
-  </url><url>
-    <loc>https://kkbill.github.io/posts/</loc>
-    <lastmod>2026-06-27T17:52:52+08:00</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.5</priority>
-  </url><url>
     <loc>https://kkbill.github.io/tags/prompt-cache/</loc>
-    <lastmod>2026-06-27T17:52:52+08:00</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.5</priority>
-  </url><url>
-    <loc>https://kkbill.github.io/tags/</loc>
     <lastmod>2026-06-27T17:52:52+08:00</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.5</priority>

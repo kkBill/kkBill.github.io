@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>DeepSeek on kkBill&#39;s Blog</title>
+    <link>https://kkbill.github.io/tags/deepseek/</link>
+    <description>Recent content in DeepSeek on kkBill&#39;s Blog</description>
+    <generator>Hugo</generator>
+    <language>en</language>
+    <lastBuildDate>Sun, 30 Aug 2026 17:50:46 +0800</lastBuildDate>
+    <atom:link href="https://kkbill.github.io/tags/deepseek/index.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>MTP 论文解读</title>
+      <link>https://kkbill.github.io/posts/mtp/</link>
+      <pubDate>Sun, 30 Aug 2026 17:50:46 +0800</pubDate>
+      <guid>https://kkbill.github.io/posts/mtp/</guid>
+      <description>&lt;blockquote&gt;
+&lt;p&gt;本文以 Meta &lt;a href=&#34;https://arxiv.org/pdf/2404.19737&#34;&gt;Better &amp;amp; Faster Large Language Models via Multi-token Prediction&lt;/a&gt; 的 §2，以及&lt;a href=&#34;https://arxiv.org/pdf/2412.19437v2&#34;&gt;DeepSeek-V3 Technical Report&lt;/a&gt; 的 §2.2 为核心材料。&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;h2 id=&#34;1-meta-原版&#34;&gt;1. Meta 原版&lt;/h2&gt;
+&lt;p&gt;&lt;img loading=&#34;lazy&#34; src=&#34;https://kkbill.github.io/posts/mtp/images/image00.png&#34;&gt;&lt;/p&gt;
+&lt;p&gt;&lt;a href=&#34;https://arxiv.org/pdf/2404.19737#page=1&#34;&gt;原图来源&lt;/a&gt;&lt;/p&gt;
+&lt;p&gt;设主干输出为 $H=f_s(x_{1:T})\in\mathbb R^{B\times T\times d}$。第 $k$ 个头由一个 Transformer 层 $F_k$ 和共享词表投影 $W_U$ 组成，监督目标是位置 $t+k$ 的 token。用更明确的张量写法表示：&lt;/p&gt;
+&lt;div style=&#34;overflow-x: auto;&#34;&gt;
+$$
+Z^{(k)}=F_k(H),\qquad
+q_k(\cdot\mid x_{\le t})=\operatorname{softmax}\!\left(W_U Z_t^{(k)}\right),\qquad 1\le k\le N.
+$$&lt;/div&gt;
+&lt;p&gt;这里的 $F_k$ 带有因果注意力，位置 $t$ 可以读取主干表示 $H_{\le t}$；它并非只对一个孤立向量做线性变换。“独立预测头”是说各头没有读取其他头已生成 token 的结构依赖，并非说它们不共享历史、参数或训练信号。正常目标模型由共享主干、$F_1$ 和共享投影构成，故 $q_1=p_\theta$。&lt;a href=&#34;https://arxiv.org/pdf/2404.19737#page=2&#34;&gt;Meta §2&lt;/a&gt;&lt;/p&gt;
+&lt;p&gt;若一个样本共有 $L$ 个可用 token，用有效位置集合写出训练目标，可以避免序列末尾的越界歧义：&lt;/p&gt;
+$$
+\mathcal L_{\mathrm{Meta}}=
+-\sum_{k=1}^{N}\sum_{t:\,t+k\le L}
+\log q_k(x_{t+k}\mid x_{\le t}).
+$$&lt;p&gt;这是对各未来位置交叉熵的求和。按 token 数求平均不会改变其基本含义。梯度会从所有预测头进入共享主干。模型因此被要求让当前表示同时保留对近、远多个预测任务有用的信息。&lt;/p&gt;</description>
+    </item>
+  </channel>
+</rss>

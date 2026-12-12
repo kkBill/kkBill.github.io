@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 704 730" width="704" height="730" role="img" aria-labelledby="title">
+  <title id="title">DFlash 端到端的流程示意图</title>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6.5" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#486484"/></marker>
+    <style>
+      text{font:500 21px "PingFang SC","Microsoft YaHei",sans-serif;text-anchor:middle;fill:#142e4a}
+      .edge{stroke:#486484;stroke-width:2;fill:none;marker-end:url(#arrow)}
+      .target{fill:#e4effd;stroke:#84add8}
+      .draft{fill:#ddf4ed;stroke:#69b19e}
+      .shared{fill:#fff;stroke:#abbfd6}
+    </style>
+  </defs>
+  <rect width="704" height="730" fill="#f9fbfe" rx="12"/>
+  <g id="I">
+    <rect x="158" y="18" width="344" height="56" rx="10" stroke-width="1.6" class="target"/>
+    <text x="330" y="53">首轮 Target prefill</text>
+  </g>
+  <g id="S">
+    <rect x="76" y="110" width="508" height="62" rx="10" stroke-width="1.6" class="shared"/>
+    <text x="330" y="148">已提交前缀、当前 anchor 与 Target hidden</text>
+  </g>
+  <g id="B">
+    <rect x="17" y="261" width="312" height="64" rx="10" stroke-width="1.6" class="draft"/>
+    <text x="173" y="300">1 个 anchor + (B-1) 个 MASK</text>
+  </g>
+  <g id="H">
+    <rect x="355" y="212" width="274" height="60" rx="10" stroke-width="1.6" class="draft"/>
+    <text x="492" y="249">融合多层 Target 隐状态</text>
+  </g>
+  <g id="K">
+    <rect x="355" y="314" width="274" height="60" rx="10" stroke-width="1.6" class="draft"/>
+    <text x="492" y="351">向每个 Draft 层注入 K/V</text>
+  </g>
+  <g id="D">
+    <rect x="76" y="412" width="508" height="64" rx="10" stroke-width="1.6" class="draft"/>
+    <text x="330" y="451">DFlash 单次前向并行预测 B-1 个 token</text>
+  </g>
+  <g id="V">
+    <rect x="106" y="518" width="448" height="64" rx="10" stroke-width="1.6" class="target"/>
+    <text x="330" y="557">Target 本轮并行验证候选块</text>
+  </g>
+  <g id="C">
+    <rect x="89" y="621" width="482" height="90" rx="10" stroke-width="1.6" class="shared"/>
+    <text x="330" y="658">提交被接受的连续前缀；</text>
+    <text x="330" y="688">产生下一个 anchor 与 hidden</text>
+  </g>
+  <path id="I-S" class="edge" d="M330 74 V106"/>
+  <path id="S-B" class="edge" d="M173 172 V257"/>
+  <path id="S-H" class="edge" d="M492 172 V208"/>
+  <path id="H-K" class="edge" d="M492 272 V310"/>
+  <path id="B-D" class="edge" d="M173 325 V408"/>
+  <path id="K-D" class="edge" d="M492 374 V408"/>
+  <path id="D-V" class="edge" d="M330 476 V514"/>
+  <path id="V-C" class="edge" d="M330 582 V617"/>
+  <path id="C-S" class="edge" d="M571 666 H672 V141 H588"/>
+</svg>

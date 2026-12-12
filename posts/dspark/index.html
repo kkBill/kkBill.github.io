@@ -1,0 +1,1146 @@
+<!DOCTYPE html>
+<html lang="en" dir="auto" data-theme="auto">
+
+<head><meta charset="utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+<meta name="robots" content="index, follow">
+<title>DSpark 论文解读 | kkBill&#39;s Blog</title>
+<meta name="keywords" content="LLM, Inference, Speculative Decoding, DSpark">
+<meta name="description" content="
+论文：DSpark: Confidence-Scheduled Speculative Decoding with Semi-Autoregressive Generation
+
+0. 符号说明
+
+  
+      
+          英文/符号
+          译文
+          精确定义或阅读提醒
+      
+  
+  
+      
+          target model / $M_t$
+          目标模型
+          决定最终输出分布并负责并行验证的完整模型
+      
+      
+          draft model / $M_d$
+          草稿模型
+          只提出暂定候选，不直接决定最终输出
+      
+      
+          anchor / bonus token
+          -
+          论文把二者交替使用：上一轮最后的 Target token 即下一轮的 anchor
+      
+      
+          correction token
+          修正 token
+          首次拒绝时由残差分布得到；论文有时也把轮末 Target token 统一视作 bonus/anchor
+      
+      
+          $\gamma$
+          最大草稿长度
+          每请求一轮最多提出的草稿 token 数；DSpark 输入长度为 anchor &#43; $\gamma-1$ masks
+      
+      
+          $\ell_r$
+          请求 $r$ 的计划验证长度
+          scheduler 真正保留并送给 Target 的草稿 token 数
+      
+      
+          $c_{r,k}$
+          条件接受概率
+          前 $k-1$ 个均接受时，第 $k$ 个也接受的概率
+      
+      
+          $a_{r,k}$
+          前缀存活概率
+          $\prod_{i\le k}c_{r,i}$，也是扩展一个验证位置的期望边际收益
+      
+      
+          $\tau$
+          接受/推进长度
+          式 (1) 为每轮推进量；Algorithm 1 中复用为全 batch 期望推进 token 总数，均含每请求保底 Target token
+      
+      
+          $\mathrm{SPS}(B)$
+          每秒 step 数
+          针对 Target 验证 token batch 大小 $B$ 的 profile 容量曲线，不是 token/s
+      
+      
+          $\Theta$
+          期望系统 token 吞吐
+          $\tau\,\mathrm{SPS}(B)$，单位 token/s
+      
+      
+          prefix survival
+          前缀存活
+          位置 $1\ldots k$ 全部通过，而非位置 $k$ 孤立通过
+      
+      
+          suffix decay
+          后缀衰减
+          草稿位置越靠后，条件接受率快速下降
+      
+      
+          multi-modal collision
+          多峰模式碰撞
+          多条概率模式被不一致拼接，不是多媒体“多模态”
+      
+      
+          STS
+          顺序温度缩放
+          从左到右校准累计前缀概率，同时保持排序
+      
+      
+          accepted length
+          接受长度
+          被 Target 接受的草稿token长度，论文实验默认包含 Target 生成的 bonus token
+      
+      
+          verification length/budget
+          验证长度/预算
+          送入 Target 的候选token长度
+      
+  
+
+1. 引言
+LLM 以自回归方式生成文本，推理时延与输出长度成正比。由此导致的 GPU 利用率偏低和较长的用户感知等待时间，构成了生产级 LLM 服务的一项主要瓶颈，尤其是在实时对话助手、多轮智能体工作流等对时延敏感的场景中。投机解码提供了一种解决方案：轻量级草稿模型先提出一个候选 token 块，目标模型再通过拒绝采样，在一次前向传播中验证整个候选块，接受与目标分布一致的最长前缀，并追加一个bonus token。由于验证过程可以并行完成，并且接受规则能够精确保持目标分布，投机解码可以在不损失生成质量的前提下加速生成。">
+<meta name="author" content="kkBill">
+<link rel="canonical" href="https://kkbill.github.io/posts/dspark/">
+<link crossorigin="anonymous" href="/assets/css/stylesheet.b1d824ada1014af93062abcfcd8cf31e56b31ae35bc08d900f254fa2b0037d17.css" integrity="sha256-sdgkraEBSvkwYqvPzYzzHlazGuNbwI2QDyVPorADfRc=" rel="preload stylesheet" as="style">
+<link rel="icon" href="https://kkbill.github.io/favicon.ico">
+<link rel="icon" type="image/png" sizes="16x16" href="https://kkbill.github.io/favicon-16x16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="https://kkbill.github.io/favicon-32x32.png">
+<link rel="apple-touch-icon" href="https://kkbill.github.io/apple-touch-icon.png">
+<link rel="mask-icon" href="https://kkbill.github.io/safari-pinned-tab.svg">
+<meta name="theme-color" content="#2e2e33">
+<meta name="msapplication-TileColor" content="#2e2e33">
+<link rel="alternate" hreflang="en" href="https://kkbill.github.io/posts/dspark/">
+<noscript>
+    <style>
+        #theme-toggle,
+        .top-link {
+            display: none;
+        }
+
+    </style>
+    <style>
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --theme: rgb(29, 30, 32);
+                --entry: rgb(46, 46, 51);
+                --primary: rgb(218, 218, 219);
+                --secondary: rgb(155, 156, 157);
+                --tertiary: rgb(65, 66, 68);
+                --content: rgb(196, 196, 197);
+                --code-block-bg: rgb(46, 46, 51);
+                --code-bg: rgb(55, 56, 62);
+                --border: rgb(51, 51, 51);
+                color-scheme: dark;
+            }
+
+            .list {
+                background: var(--theme);
+            }
+
+            .toc {
+                background: var(--entry);
+            }
+        }
+
+        @media (prefers-color-scheme: light) {
+            .list::-webkit-scrollbar-thumb {
+                border-color: var(--code-bg);
+            }
+        }
+
+    </style>
+</noscript>
+<script>
+    if (localStorage.getItem("pref-theme") === "dark") {
+        document.querySelector("html").dataset.theme = 'dark';
+    } else if (localStorage.getItem("pref-theme") === "light") {
+       document.querySelector("html").dataset.theme = 'light';
+    } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        document.querySelector("html").dataset.theme = 'dark';
+    } else {
+        document.querySelector("html").dataset.theme = 'light';
+    }
+
+</script><script>
+  MathJax = {
+    tex: {
+      inlineMath: [['$', '$'], ['\\(', '\\)']],
+      displayMath: [['$$', '$$'], ['\\[', '\\]']],
+      processEscapes: true,
+      processEnvironments: true
+    },
+    options: {
+      skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+    }
+  };
+</script>
+<script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+<meta property="og:url" content="https://kkbill.github.io/posts/dspark/">
+  <meta property="og:site_name" content="kkBill&#39;s Blog">
+  <meta property="og:title" content="DSpark 论文解读">
+  <meta property="og:description" content="论文：DSpark: Confidence-Scheduled Speculative Decoding with Semi-Autoregressive Generation
+0. 符号说明 英文/符号 译文 精确定义或阅读提醒 target model / $M_t$ 目标模型 决定最终输出分布并负责并行验证的完整模型 draft model / $M_d$ 草稿模型 只提出暂定候选，不直接决定最终输出 anchor / bonus token - 论文把二者交替使用：上一轮最后的 Target token 即下一轮的 anchor correction token 修正 token 首次拒绝时由残差分布得到；论文有时也把轮末 Target token 统一视作 bonus/anchor $\gamma$ 最大草稿长度 每请求一轮最多提出的草稿 token 数；DSpark 输入长度为 anchor &#43; $\gamma-1$ masks $\ell_r$ 请求 $r$ 的计划验证长度 scheduler 真正保留并送给 Target 的草稿 token 数 $c_{r,k}$ 条件接受概率 前 $k-1$ 个均接受时，第 $k$ 个也接受的概率 $a_{r,k}$ 前缀存活概率 $\prod_{i\le k}c_{r,i}$，也是扩展一个验证位置的期望边际收益 $\tau$ 接受/推进长度 式 (1) 为每轮推进量；Algorithm 1 中复用为全 batch 期望推进 token 总数，均含每请求保底 Target token $\mathrm{SPS}(B)$ 每秒 step 数 针对 Target 验证 token batch 大小 $B$ 的 profile 容量曲线，不是 token/s $\Theta$ 期望系统 token 吞吐 $\tau\,\mathrm{SPS}(B)$，单位 token/s prefix survival 前缀存活 位置 $1\ldots k$ 全部通过，而非位置 $k$ 孤立通过 suffix decay 后缀衰减 草稿位置越靠后，条件接受率快速下降 multi-modal collision 多峰模式碰撞 多条概率模式被不一致拼接，不是多媒体“多模态” STS 顺序温度缩放 从左到右校准累计前缀概率，同时保持排序 accepted length 接受长度 被 Target 接受的草稿token长度，论文实验默认包含 Target 生成的 bonus token verification length/budget 验证长度/预算 送入 Target 的候选token长度 1. 引言 LLM 以自回归方式生成文本，推理时延与输出长度成正比。由此导致的 GPU 利用率偏低和较长的用户感知等待时间，构成了生产级 LLM 服务的一项主要瓶颈，尤其是在实时对话助手、多轮智能体工作流等对时延敏感的场景中。投机解码提供了一种解决方案：轻量级草稿模型先提出一个候选 token 块，目标模型再通过拒绝采样，在一次前向传播中验证整个候选块，接受与目标分布一致的最长前缀，并追加一个bonus token。由于验证过程可以并行完成，并且接受规则能够精确保持目标分布，投机解码可以在不损失生成质量的前提下加速生成。">
+  <meta property="og:locale" content="en">
+  <meta property="og:type" content="article">
+    <meta property="article:section" content="posts">
+    <meta property="article:published_time" content="2026-08-22T10:08:47+08:00">
+    <meta property="article:modified_time" content="2026-08-22T10:08:47+08:00">
+    <meta property="article:tag" content="LLM">
+    <meta property="article:tag" content="Inference">
+    <meta property="article:tag" content="Speculative Decoding">
+    <meta property="article:tag" content="DSpark">
+
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="DSpark 论文解读">
+  <meta name="twitter:description" content="论文：DSpark: Confidence-Scheduled Speculative Decoding with Semi-Autoregressive Generation
+0. 符号说明 英文/符号 译文 精确定义或阅读提醒 target model / $M_t$ 目标模型 决定最终输出分布并负责并行验证的完整模型 draft model / $M_d$ 草稿模型 只提出暂定候选，不直接决定最终输出 anchor / bonus token - 论文把二者交替使用：上一轮最后的 Target token 即下一轮的 anchor correction token 修正 token 首次拒绝时由残差分布得到；论文有时也把轮末 Target token 统一视作 bonus/anchor $\gamma$ 最大草稿长度 每请求一轮最多提出的草稿 token 数；DSpark 输入长度为 anchor &#43; $\gamma-1$ masks $\ell_r$ 请求 $r$ 的计划验证长度 scheduler 真正保留并送给 Target 的草稿 token 数 $c_{r,k}$ 条件接受概率 前 $k-1$ 个均接受时，第 $k$ 个也接受的概率 $a_{r,k}$ 前缀存活概率 $\prod_{i\le k}c_{r,i}$，也是扩展一个验证位置的期望边际收益 $\tau$ 接受/推进长度 式 (1) 为每轮推进量；Algorithm 1 中复用为全 batch 期望推进 token 总数，均含每请求保底 Target token $\mathrm{SPS}(B)$ 每秒 step 数 针对 Target 验证 token batch 大小 $B$ 的 profile 容量曲线，不是 token/s $\Theta$ 期望系统 token 吞吐 $\tau\,\mathrm{SPS}(B)$，单位 token/s prefix survival 前缀存活 位置 $1\ldots k$ 全部通过，而非位置 $k$ 孤立通过 suffix decay 后缀衰减 草稿位置越靠后，条件接受率快速下降 multi-modal collision 多峰模式碰撞 多条概率模式被不一致拼接，不是多媒体“多模态” STS 顺序温度缩放 从左到右校准累计前缀概率，同时保持排序 accepted length 接受长度 被 Target 接受的草稿token长度，论文实验默认包含 Target 生成的 bonus token verification length/budget 验证长度/预算 送入 Target 的候选token长度 1. 引言 LLM 以自回归方式生成文本，推理时延与输出长度成正比。由此导致的 GPU 利用率偏低和较长的用户感知等待时间，构成了生产级 LLM 服务的一项主要瓶颈，尤其是在实时对话助手、多轮智能体工作流等对时延敏感的场景中。投机解码提供了一种解决方案：轻量级草稿模型先提出一个候选 token 块，目标模型再通过拒绝采样，在一次前向传播中验证整个候选块，接受与目标分布一致的最长前缀，并追加一个bonus token。由于验证过程可以并行完成，并且接受规则能够精确保持目标分布，投机解码可以在不损失生成质量的前提下加速生成。">
+
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position":  1 ,
+      "name": "Posts",
+      "item": "https://kkbill.github.io/posts/"
+    }, 
+    {
+      "@type": "ListItem",
+      "position":  2 ,
+      "name": "DSpark 论文解读",
+      "item": "https://kkbill.github.io/posts/dspark/"
+    }
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "DSpark 论文解读",
+  "name": "DSpark 论文解读",
+  "description": " 论文：DSpark: Confidence-Scheduled Speculative Decoding with Semi-Autoregressive Generation\n0. 符号说明 英文/符号 译文 精确定义或阅读提醒 target model / $M_t$ 目标模型 决定最终输出分布并负责并行验证的完整模型 draft model / $M_d$ 草稿模型 只提出暂定候选，不直接决定最终输出 anchor / bonus token - 论文把二者交替使用：上一轮最后的 Target token 即下一轮的 anchor correction token 修正 token 首次拒绝时由残差分布得到；论文有时也把轮末 Target token 统一视作 bonus/anchor $\\gamma$ 最大草稿长度 每请求一轮最多提出的草稿 token 数；DSpark 输入长度为 anchor + $\\gamma-1$ masks $\\ell_r$ 请求 $r$ 的计划验证长度 scheduler 真正保留并送给 Target 的草稿 token 数 $c_{r,k}$ 条件接受概率 前 $k-1$ 个均接受时，第 $k$ 个也接受的概率 $a_{r,k}$ 前缀存活概率 $\\prod_{i\\le k}c_{r,i}$，也是扩展一个验证位置的期望边际收益 $\\tau$ 接受/推进长度 式 (1) 为每轮推进量；Algorithm 1 中复用为全 batch 期望推进 token 总数，均含每请求保底 Target token $\\mathrm{SPS}(B)$ 每秒 step 数 针对 Target 验证 token batch 大小 $B$ 的 profile 容量曲线，不是 token/s $\\Theta$ 期望系统 token 吞吐 $\\tau\\,\\mathrm{SPS}(B)$，单位 token/s prefix survival 前缀存活 位置 $1\\ldots k$ 全部通过，而非位置 $k$ 孤立通过 suffix decay 后缀衰减 草稿位置越靠后，条件接受率快速下降 multi-modal collision 多峰模式碰撞 多条概率模式被不一致拼接，不是多媒体“多模态” STS 顺序温度缩放 从左到右校准累计前缀概率，同时保持排序 accepted length 接受长度 被 Target 接受的草稿token长度，论文实验默认包含 Target 生成的 bonus token verification length/budget 验证长度/预算 送入 Target 的候选token长度 1. 引言 LLM 以自回归方式生成文本，推理时延与输出长度成正比。由此导致的 GPU 利用率偏低和较长的用户感知等待时间，构成了生产级 LLM 服务的一项主要瓶颈，尤其是在实时对话助手、多轮智能体工作流等对时延敏感的场景中。投机解码提供了一种解决方案：轻量级草稿模型先提出一个候选 token 块，目标模型再通过拒绝采样，在一次前向传播中验证整个候选块，接受与目标分布一致的最长前缀，并追加一个bonus token。由于验证过程可以并行完成，并且接受规则能够精确保持目标分布，投机解码可以在不损失生成质量的前提下加速生成。\n",
+  "keywords": [
+    "LLM", "Inference", "Speculative Decoding", "DSpark"
+  ],
+  "articleBody": " 论文：DSpark: Confidence-Scheduled Speculative Decoding with Semi-Autoregressive Generation\n0. 符号说明 英文/符号 译文 精确定义或阅读提醒 target model / $M_t$ 目标模型 决定最终输出分布并负责并行验证的完整模型 draft model / $M_d$ 草稿模型 只提出暂定候选，不直接决定最终输出 anchor / bonus token - 论文把二者交替使用：上一轮最后的 Target token 即下一轮的 anchor correction token 修正 token 首次拒绝时由残差分布得到；论文有时也把轮末 Target token 统一视作 bonus/anchor $\\gamma$ 最大草稿长度 每请求一轮最多提出的草稿 token 数；DSpark 输入长度为 anchor + $\\gamma-1$ masks $\\ell_r$ 请求 $r$ 的计划验证长度 scheduler 真正保留并送给 Target 的草稿 token 数 $c_{r,k}$ 条件接受概率 前 $k-1$ 个均接受时，第 $k$ 个也接受的概率 $a_{r,k}$ 前缀存活概率 $\\prod_{i\\le k}c_{r,i}$，也是扩展一个验证位置的期望边际收益 $\\tau$ 接受/推进长度 式 (1) 为每轮推进量；Algorithm 1 中复用为全 batch 期望推进 token 总数，均含每请求保底 Target token $\\mathrm{SPS}(B)$ 每秒 step 数 针对 Target 验证 token batch 大小 $B$ 的 profile 容量曲线，不是 token/s $\\Theta$ 期望系统 token 吞吐 $\\tau\\,\\mathrm{SPS}(B)$，单位 token/s prefix survival 前缀存活 位置 $1\\ldots k$ 全部通过，而非位置 $k$ 孤立通过 suffix decay 后缀衰减 草稿位置越靠后，条件接受率快速下降 multi-modal collision 多峰模式碰撞 多条概率模式被不一致拼接，不是多媒体“多模态” STS 顺序温度缩放 从左到右校准累计前缀概率，同时保持排序 accepted length 接受长度 被 Target 接受的草稿token长度，论文实验默认包含 Target 生成的 bonus token verification length/budget 验证长度/预算 送入 Target 的候选token长度 1. 引言 LLM 以自回归方式生成文本，推理时延与输出长度成正比。由此导致的 GPU 利用率偏低和较长的用户感知等待时间，构成了生产级 LLM 服务的一项主要瓶颈，尤其是在实时对话助手、多轮智能体工作流等对时延敏感的场景中。投机解码提供了一种解决方案：轻量级草稿模型先提出一个候选 token 块，目标模型再通过拒绝采样，在一次前向传播中验证整个候选块，接受与目标分布一致的最长前缀，并追加一个bonus token。由于验证过程可以并行完成，并且接受规则能够精确保持目标分布，投机解码可以在不损失生成质量的前提下加速生成。\n草稿模型的设计决定了草稿生成时延与接受率之间的权衡。早期草稿模型采用自回归结构，每个位置都以前面已经采样出的 token 为条件。然而，它们的草稿生成时延会随候选块大小线性增长，迫使这些方法只能使用较短的候选块和较浅的网络结构。为了打破这一串行瓶颈，并行草稿模型成为一种很有吸引力的替代方案：所有草稿位置都在一次前向传播中产生，使草稿生成时延几乎不随候选块大小变化。\n然而，要充分释放并行草稿块的潜力，还必须解决两个关键瓶颈：一个在生成质量层面，另一个在系统效率层面。首先，由于并行草稿模型独立预测块内的各个位置，它们无法建模块内 token 之间的依赖关系。这种独立性会引起碰撞（multi-modal collisions，后面会解释），并使后部位置的接受率迅速衰减。其次，如何确定最优验证长度仍然是一项挑战。虽然并行生成可以轻易地产生很长的草稿块，但若不加区分地验证所有候选 token，就会降低系统吞吐量，在高并发工作负载下尤其如此。理想验证长度会沿两个维度发生变化。在数据维度，代码等结构化请求天然比开放式聊天能有更高的 draft token 接受率；在系统维度，轻载时验证额外 token 几乎没有成本，但在重载时，验证那些拒绝率很高的 token 会占用宝贵的 batch 容量，而这些容量原本可以用于服务其他活跃请求。\n为了解决上述瓶颈，本文提出 DSpark：一种将高吞吐并行生成与自适应、负载感知验证统一起来的投机解码框架。DSpark 的核心目标，是通过两种互补的机制，化解草稿生成与验证环节中固有的权衡。\n首先，为解决 token 间依赖缺失的问题，DSpark 采用半自回归架构。它让计算开销较大的草稿主干保持完全并行，只在其后附加一个轻量级串行输出头，以注入局部信息。这一设计在保留并行模型草稿生成速度的同时，显著缓解了后缀衰减(suffix decay)。 其次，为解决系统层面的瓶颈，DSpark 采用基于置信度调度的验证。它将一个用于估计各位置前缀存活概率的置信度头(confidence head)，与硬件感知调度器结合起来，为每个请求动态设定验证长度。该调度器根据实时的吞吐特性，只把目标模型的验证预算分配给预期收益最高的 token。 DeepSeek 开源了 DSpark checkpoints 和 DeepSpec（DeepSpec 是投机解码训练仓库）。\n2. 背景 2.1 投机解码 自回归语言模型每次前向传播只生成一个 token，因而推理延迟与输出长度成正比。投机解码利用轻量级草稿模型 $M_d$ 来加速目标模型 $M_t$ 的推理。在每个解码周期中，草稿模型提出 $\\gamma$ 个候选 token $x_1,\\ldots,x_\\gamma$。目标模型通过一次前向传播验证全部候选，并接受其中与自身分布一致的最长前缀。\n具体而言，在每个草稿位置 $k$，目标模型计算自己的分布 $p_k^t$，并将其与草稿分布 $p_k^d$ 比较。token $x_k$ 以如下概率被接受：\n$$ \\min\\!\\left(1,\\frac{p_k^t(x_k)}{p_k^d(x_k)}\\right) $$验证从左到右进行，一旦在位置 $k$ 首次发生拒绝，后续所有 token $x_{k+1},\\ldots,x_\\gamma$ 都会被丢弃，无论它们本身的质量如何。\n令 $\\tau$ 表示每个周期中被接受的 token 数量，令 $T_{\\mathrm{draft}}$ 和 $T_{\\mathrm{verify}}$ 分别表示草稿阶段与验证阶段的时间。平均每生成一个 token 的延迟为：\n$$ L=\\frac{T_{\\mathrm{draft}}+T_{\\mathrm{verify}}}{\\tau}\\tag{1} $$因此，提升加速效果可以归结为三个方面：降低 $T_{\\mathrm{draft}}$（更快地起草）、提高 $\\tau$（起草得更好），或者降低验证时间 $T_{\\mathrm{verify}}$（更聪明地验证） 。\n2.2 草稿模型架构 草稿模型的设计决定了 $T_{\\mathrm{draft}}$ 与 $\\tau$ 之间如何权衡。现有方法可以分为两类：\n自回归草稿模型(Autoregressive drafters)。自回归草稿模型按顺序生成草稿 token，每个位置都以此前已经采样出的 token 为条件。这种显式依赖关系赋予模型较强的因果建模能力，但其草稿开销会随候选 token 序列的长度线性增长，即 $T_{\\mathrm{draft}}\\propto\\gamma$。为了维持较低的 $T_{\\mathrm{draft}}$，自回归草稿模型不得不采用较小的 $\\gamma$ 和较浅的架构。\n并行草稿模型(Parallel drafters)。并行草稿模型通过一次前向传播产生全部 $\\gamma$ 个草稿 token，使得 $T_{\\mathrm{draft}}$ 几乎不依赖于块长度。因此，它可以采用大得多的块，例如 $\\gamma=16$，而不会使延迟按比例增加。\n在这些方法中，DFlash 是一种当前最先进的并行草稿模型。在 prefill 阶段，来自目标模型若干层 $\\{l_1,\\ldots,l_m\\}$ 的隐藏状态被拼接起来，再投影到草稿模型的隐藏空间（这一机制称为 KV Injection）：\n$$ H_{\\mathrm{ctx}}= \\operatorname{RMSNorm}\\!\\left( W_c[H^{(l_1)};\\ldots;H^{(l_m)}] \\right) \\tag{2} $$ 其中，$W_c\\in\\mathbb R^{d\\times md}$ 是一个共享投影矩阵。这些上下文特征会被注入每一层草稿层，具体做法是，沿 key 和 value 的序列维，将它们与草稿块表示拼接：\n$$ K_i=[W_i^K H_{\\mathrm{ctx}};W_i^K H_d], \\qquad V_i=[W_i^V H_{\\mathrm{ctx}};W_i^V H_d] \\tag{3} $$ 块内所有位置都能够彼此进行双向注意，并同时关注所注入的目标模型上下文。\n草稿模型与目标模型共享 embedding 层和 LM Head。草稿模型的输入由一个 anchor token 以及紧随其后的 $\\gamma$ 个 mask token 组成，即$[\\text{anchor}, \\text{mask}_1,…, \\text{mask}_\\gamma]$，并通过一次前向传播为所有 mask 位置产生 logits。由于无论 block size 多大，并行草稿生成都只需要一次前向传播，因此在相同的延迟预算下，DFlash 可以采用比自回归草稿模型更深的架构。\n3. DSpark 架构 DSpark 的总体结构如图 1 所示。回顾公式1，投机解码的单 token 延迟为\n$$ L=\\frac{T_{\\mathrm{draft}}+T_{\\mathrm{verify}}}{\\tau}. $$自回归草稿模型能够获得较高的接受长度 $\\tau$，但要付出 $T_{\\mathrm{draft}}\\propto\\gamma$ 的代价；并行草稿模型将 $T_{\\mathrm{draft}}$ 压缩为单次前向传播，却因为各位置相互独立地进行预测而牺牲了 $\\tau$。与此同时，固定验证长度会把 $T_{\\mathrm{verify}}$ 浪费在低置信度的后缀 token 上，因为这些 token 几乎必然会被拒绝。DSpark 通过两个相补的组件解决上述局限：\nSemi-autoregressive generation。并行主干（复用 DFlash）承担大部分草稿计算，使草稿模型的生成耗时 $T_{\\mathrm{draft}}$ 基本不随草稿 token 个数 $\\gamma$ 的增长而增长。随后，通过一个轻量级串行模块在草稿 token 之间注入依赖关系，以极小的额外延迟提高草稿质量，进而提高 $\\tau$。 Confidence-scheduled verification。通过一个置信度头（Confidence Head）估计各位置的接受概率，硬件感知调度器利用这些估计放弃低置信度后缀 token，从而减少不必要的验证计算（尽量避免“占着茅坑不拉屎”所造成的浪费）。 3.1 Semi-Autoregressive Generation 并行草稿模型在一次前向传播中产生全部 $\\gamma$ 个草稿位置的 logits，这 $\\gamma$ 个草稿 token 之间并没有因果关系。当上下文允许多种合理续写时，例如 of course 和 no problem，并行草稿模型可能生成 of problem 或 no course 这类不连贯组合。因此，接受率会迅速衰减，同时浪费草稿计算和验证计算。为此，我们采用一种半自回归结构，把草稿生成拆成两个阶段。\n并行阶段。 并行主干网络（DFlash）对整个块执行一次前向传播，产生隐藏状态 $h_1,\\ldots,h_\\gamma$ 和基础 logits $U_1,\\ldots,U_\\gamma$。我们对原始 DFlash 主干做了一处很小的修改：原始方法输入 1 个 anchor token 加 $\\gamma$ 个 mask token，并且只预测 mask 位置；我们则把 anchor 本身也视为第一个预测位置，因此只需输入 $\\gamma$ 个 token（1 anchor token + $\\gamma-1$ masks），便能得到 $\\gamma$ 组草稿 logits。\n串行阶段。 串行阶段在基础 logits 上叠加一个依赖前缀的偏置 $B_k(x_0,x_{",
+  "wordCount" : "1344",
+  "inLanguage": "en",
+  "datePublished": "2026-08-22T10:08:47+08:00",
+  "dateModified": "2026-08-22T10:08:47+08:00",
+  "author":{
+    "@type": "Person",
+    "name": "kkBill"
+  },
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "https://kkbill.github.io/posts/dspark/"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "kkBill's Blog",
+    "logo": {
+      "@type": "ImageObject",
+      "url": "https://kkbill.github.io/favicon.ico"
+    }
+  }
+}
+</script>
+</head>
+<body id="top">
+    <header class="header">
+    <nav class="nav">
+        <div class="logo">
+            <a href="https://kkbill.github.io/" accesskey="h" title="kkBill&#39;s Blog (Alt + H)">kkBill&#39;s Blog</a>
+            <div class="logo-switches">
+                <button id="theme-toggle" accesskey="t" title="(Alt + T)" aria-label="Toggle theme">
+                    <svg id="moon" xmlns="http://www.w3.org/2000/svg" width="24" height="18" viewBox="0 0 24 24"
+                        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round">
+                        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                    </svg>
+                    <svg id="sun" xmlns="http://www.w3.org/2000/svg" width="24" height="18" viewBox="0 0 24 24"
+                        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="5"></circle>
+                        <line x1="12" y1="1" x2="12" y2="3"></line>
+                        <line x1="12" y1="21" x2="12" y2="23"></line>
+                        <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+                        <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+                        <line x1="1" y1="12" x2="3" y2="12"></line>
+                        <line x1="21" y1="12" x2="23" y2="12"></line>
+                        <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+                        <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+                    </svg>
+                </button>
+            </div>
+        </div>
+        <ul id="menu">
+            <li>
+                <a href="https://kkbill.github.io/" title="Home">
+                    <span>Home</span>
+                </a>
+            </li>
+            <li>
+                <a href="https://kkbill.github.io/archives/" title="Archives">
+                    <span>Archives</span>
+                </a>
+            </li>
+            <li>
+                <a href="https://kkbill.github.io/search/" title="Search (Alt &#43; /)" accesskey=/>
+                    <span>Search</span>
+                </a>
+            </li>
+            <li>
+                <a href="https://kkbill.github.io/categories/" title="Categories">
+                    <span>Categories</span>
+                </a>
+            </li>
+            <li>
+                <a href="https://kkbill.github.io/about/" title="About">
+                    <span>About</span>
+                </a>
+            </li>
+        </ul>
+    </nav>
+</header>
+<main class="main">
+
+<article class="post-single">
+  <header class="post-header">
+    
+    <h1 class="post-title entry-hint-parent">
+      DSpark 论文解读
+    </h1>
+    <div class="post-meta"><span title='2026-08-22 10:08:47 +0800 CST'>August 22, 2026</span>&nbsp;·&nbsp;<span>kkBill</span>
+
+</div>
+  </header> <div class="toc">
+    <details >
+        <summary accesskey="c" title="(Alt + C)">
+            <span class="details">Table of Contents</span>
+        </summary>
+
+        <div class="inner"><ul>
+                <li>
+                    <a href="#0-%e7%ac%a6%e5%8f%b7%e8%af%b4%e6%98%8e" aria-label="0. 符号说明">0. 符号说明</a></li>
+                <li>
+                    <a href="#1-%e5%bc%95%e8%a8%80" aria-label="1. 引言">1. 引言</a></li>
+                <li>
+                    <a href="#2-%e8%83%8c%e6%99%af" aria-label="2. 背景">2. 背景</a><ul>
+                        
+                <li>
+                    <a href="#21-%e6%8a%95%e6%9c%ba%e8%a7%a3%e7%a0%81" aria-label="2.1 投机解码">2.1 投机解码</a></li>
+                <li>
+                    <a href="#22-%e8%8d%89%e7%a8%bf%e6%a8%a1%e5%9e%8b%e6%9e%b6%e6%9e%84" aria-label="2.2 草稿模型架构">2.2 草稿模型架构</a></li></ul>
+                </li>
+                <li>
+                    <a href="#3-dspark-%e6%9e%b6%e6%9e%84" aria-label="3. DSpark 架构">3. DSpark 架构</a><ul>
+                        
+                <li>
+                    <a href="#31-semi-autoregressive-generation" aria-label="3.1 Semi-Autoregressive Generation">3.1 Semi-Autoregressive Generation</a></li>
+                <li>
+                    <a href="#32-confidence-scheduled-verification" aria-label="3.2 Confidence-Scheduled Verification">3.2 Confidence-Scheduled Verification</a><ul>
+                        
+                <li>
+                    <a href="#321-confidence-head" aria-label="3.2.1 Confidence Head">3.2.1 Confidence Head</a></li>
+                <li>
+                    <a href="#322-hardware-aware-prefix-scheduler" aria-label="3.2.2 Hardware-Aware Prefix Scheduler">3.2.2 Hardware-Aware Prefix Scheduler</a>
+                </li>
+            </ul>
+            </li>
+            </ul>
+            </li>
+            </ul>
+        </div>
+    </details>
+</div>
+
+  <div class="post-content"><blockquote>
+<p>论文：<a href="https://arxiv.org/abs/2607.05147"><i>DSpark: Confidence-Scheduled Speculative Decoding with Semi-Autoregressive Generation</i></a></p>
+</blockquote>
+<h2 id="0-符号说明">0. 符号说明<a hidden class="anchor" aria-hidden="true" href="#0-符号说明">#</a></h2>
+<table>
+  <thead>
+      <tr>
+          <th>英文/符号</th>
+          <th>译文</th>
+          <th>精确定义或阅读提醒</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>target model / $M_t$</td>
+          <td>目标模型</td>
+          <td>决定最终输出分布并负责并行验证的完整模型</td>
+      </tr>
+      <tr>
+          <td>draft model / $M_d$</td>
+          <td>草稿模型</td>
+          <td>只提出暂定候选，不直接决定最终输出</td>
+      </tr>
+      <tr>
+          <td>anchor / bonus token</td>
+          <td>-</td>
+          <td>论文把二者交替使用：上一轮最后的 Target token 即下一轮的 anchor</td>
+      </tr>
+      <tr>
+          <td>correction token</td>
+          <td>修正 token</td>
+          <td>首次拒绝时由残差分布得到；论文有时也把轮末 Target token 统一视作 bonus/anchor</td>
+      </tr>
+      <tr>
+          <td>$\gamma$</td>
+          <td>最大草稿长度</td>
+          <td>每请求一轮最多提出的草稿 token 数；DSpark 输入长度为 anchor + $\gamma-1$ masks</td>
+      </tr>
+      <tr>
+          <td>$\ell_r$</td>
+          <td>请求 $r$ 的计划验证长度</td>
+          <td>scheduler 真正保留并送给 Target 的草稿 token 数</td>
+      </tr>
+      <tr>
+          <td>$c_{r,k}$</td>
+          <td>条件接受概率</td>
+          <td>前 $k-1$ 个均接受时，第 $k$ 个也接受的概率</td>
+      </tr>
+      <tr>
+          <td>$a_{r,k}$</td>
+          <td>前缀存活概率</td>
+          <td>$\prod_{i\le k}c_{r,i}$，也是扩展一个验证位置的期望边际收益</td>
+      </tr>
+      <tr>
+          <td>$\tau$</td>
+          <td>接受/推进长度</td>
+          <td>式 (1) 为每轮推进量；Algorithm 1 中复用为全 batch 期望推进 token 总数，均含每请求保底 Target token</td>
+      </tr>
+      <tr>
+          <td>$\mathrm{SPS}(B)$</td>
+          <td>每秒 step 数</td>
+          <td>针对 Target 验证 token batch 大小 $B$ 的 profile 容量曲线，不是 token/s</td>
+      </tr>
+      <tr>
+          <td>$\Theta$</td>
+          <td>期望系统 token 吞吐</td>
+          <td>$\tau\,\mathrm{SPS}(B)$，单位 token/s</td>
+      </tr>
+      <tr>
+          <td>prefix survival</td>
+          <td>前缀存活</td>
+          <td>位置 $1\ldots k$ 全部通过，而非位置 $k$ 孤立通过</td>
+      </tr>
+      <tr>
+          <td>suffix decay</td>
+          <td>后缀衰减</td>
+          <td>草稿位置越靠后，条件接受率快速下降</td>
+      </tr>
+      <tr>
+          <td>multi-modal collision</td>
+          <td>多峰模式碰撞</td>
+          <td>多条概率模式被不一致拼接，不是多媒体“多模态”</td>
+      </tr>
+      <tr>
+          <td>STS</td>
+          <td>顺序温度缩放</td>
+          <td>从左到右校准累计前缀概率，同时保持排序</td>
+      </tr>
+      <tr>
+          <td>accepted length</td>
+          <td>接受长度</td>
+          <td>被 Target 接受的草稿token长度，论文实验默认包含 Target 生成的 bonus token</td>
+      </tr>
+      <tr>
+          <td>verification length/budget</td>
+          <td>验证长度/预算</td>
+          <td>送入 Target 的候选token长度</td>
+      </tr>
+  </tbody>
+</table>
+<h2 id="1-引言">1. 引言<a hidden class="anchor" aria-hidden="true" href="#1-引言">#</a></h2>
+<p>LLM 以自回归方式生成文本，推理时延与输出长度成正比。由此导致的 GPU 利用率偏低和较长的用户感知等待时间，构成了生产级 LLM 服务的一项主要瓶颈，尤其是在实时对话助手、多轮智能体工作流等对时延敏感的场景中。投机解码提供了一种解决方案：轻量级草稿模型先提出一个候选 token 块，目标模型再通过拒绝采样，在一次前向传播中验证整个候选块，接受与目标分布一致的最长前缀，并追加一个bonus token。由于验证过程可以并行完成，并且接受规则能够精确保持目标分布，投机解码可以在不损失生成质量的前提下加速生成。</p>
+<p>草稿模型的设计决定了草稿生成时延与接受率之间的权衡。早期草稿模型采用自回归结构，每个位置都以前面已经采样出的 token 为条件。然而，它们的草稿生成时延会随候选块大小线性增长，迫使这些方法只能使用较短的候选块和较浅的网络结构。为了打破这一串行瓶颈，<b>并行草稿模型</b>成为一种很有吸引力的替代方案：所有草稿位置都在一次前向传播中产生，使草稿生成时延几乎不随候选块大小变化。</p>
+<p>然而，要充分释放并行草稿块的潜力，还必须解决两个关键瓶颈：一个在生成质量层面，另一个在系统效率层面。<span class="red">首先，由于并行草稿模型独立预测块内的各个位置，它们无法建模块内 token 之间的依赖关系</span>。这种独立性会引起碰撞（multi-modal collisions，后面会解释），并使后部位置的接受率迅速衰减。<span class="red">其次，如何确定最优验证长度仍然是一项挑战。虽然并行生成可以轻易地产生很长的草稿块，但若不加区分地验证所有候选 token，就会降低系统吞吐量，在高并发工作负载下尤其如此</span>。理想验证长度会沿两个维度发生变化。在数据维度，代码等结构化请求天然比开放式聊天能有更高的 draft token 接受率；在系统维度，轻载时验证额外 token 几乎没有成本，但在重载时，验证那些拒绝率很高的 token 会占用宝贵的 batch 容量，而这些容量原本可以用于服务其他活跃请求。</p>
+<p>为了解决上述瓶颈，本文提出 DSpark：一种将高吞吐并行生成与自适应、负载感知验证统一起来的投机解码框架。DSpark 的核心目标，是通过两种互补的机制，化解草稿生成与验证环节中固有的权衡。</p>
+<ul>
+<li>首先，为解决 token 间依赖缺失的问题，DSpark 采用<span class="red">半自回归架构</span>。它让计算开销较大的草稿主干保持完全并行，只在其后附加一个轻量级串行输出头，以注入局部信息。这一设计在保留并行模型草稿生成速度的同时，显著缓解了后缀衰减(suffix decay)。</li>
+<li>其次，为解决系统层面的瓶颈，DSpark 采用基于置信度调度的验证。它将一个用于估计各位置前缀存活概率的置信度头(confidence head)，与硬件感知调度器结合起来，<span class="red">为每个请求动态设定验证长度</span>。该调度器根据实时的吞吐特性，只把目标模型的验证预算分配给预期收益最高的 token。</li>
+</ul>
+<blockquote>
+<p>DeepSeek 开源了 <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro-DSpark/tree/main">DSpark checkpoints</a> 和 <a href="https://github.com/deepseek-ai/DeepSpec">DeepSpec</a>（DeepSpec 是投机解码训练仓库）。</p>
+</blockquote>
+<h2 id="2-背景">2. 背景<a hidden class="anchor" aria-hidden="true" href="#2-背景">#</a></h2>
+<h3 id="21-投机解码">2.1 投机解码<a hidden class="anchor" aria-hidden="true" href="#21-投机解码">#</a></h3>
+<p>自回归语言模型每次前向传播只生成一个 token，因而推理延迟与输出长度成正比。投机解码利用轻量级草稿模型 $M_d$ 来加速目标模型 $M_t$ 的推理。在每个解码周期中，草稿模型提出 $\gamma$ 个候选 token $x_1,\ldots,x_\gamma$。目标模型通过一次前向传播验证全部候选，并接受其中与自身分布一致的最长前缀。</p>
+<p>具体而言，在每个草稿位置 $k$，目标模型计算自己的分布 $p_k^t$，并将其与草稿分布 $p_k^d$ 比较。token $x_k$ 以如下概率被接受：</p>
+$$
+\min\!\left(1,\frac{p_k^t(x_k)}{p_k^d(x_k)}\right)
+$$<p>验证从左到右进行，一旦在位置 $k$ 首次发生拒绝，后续所有 token $x_{k+1},\ldots,x_\gamma$ 都会被丢弃，无论它们本身的质量如何。</p>
+<p>令 $\tau$ 表示每个周期中被接受的 token 数量，令 $T_{\mathrm{draft}}$ 和 $T_{\mathrm{verify}}$ 分别表示草稿阶段与验证阶段的时间。平均每生成一个 token 的延迟为：</p>
+$$
+L=\frac{T_{\mathrm{draft}}+T_{\mathrm{verify}}}{\tau}\tag{1}
+$$<p>因此，提升加速效果可以归结为三个方面：<b>降低 </b>$T_{\mathrm{draft}}$<b>（更快地起草）、提高 </b>$\tau$<b>（起草得更好），或者降低验证时间 </b>$T_{\mathrm{verify}}$<b>（更聪明地验证）</b> 。</p>
+<h3 id="22-草稿模型架构">2.2 草稿模型架构<a hidden class="anchor" aria-hidden="true" href="#22-草稿模型架构">#</a></h3>
+<p>草稿模型的设计决定了 $T_{\mathrm{draft}}$ 与 $\tau$ 之间如何权衡。现有方法可以分为两类：</p>
+<p><b><span class="red">自回归草稿模型(Autoregressive drafters)</span></b>。自回归草稿模型按顺序生成草稿 token，每个位置都以此前已经采样出的 token 为条件。这种显式依赖关系赋予模型较强的因果建模能力，但其草稿开销会随候选 token 序列的长度线性增长，即 $T_{\mathrm{draft}}\propto\gamma$。<b>为了维持较低的 </b>$T_{\mathrm{draft}}$<b>，自回归草稿模型不得不采用较小的 </b>$\gamma$<b> 和较浅的架构</b>。</p>
+<p><b><span class="red">并行草稿模型(Parallel drafters)</span></b>。并行草稿模型通过一次前向传播产生全部 $\gamma$ 个草稿 token，使得 $T_{\mathrm{draft}}$ 几乎不依赖于块长度。因此，它可以采用大得多的块，例如 $\gamma=16$，而不会使延迟按比例增加。</p>
+<p>在这些方法中，<a href="/posts/dflash/">DFlash</a> 是一种当前最先进的并行草稿模型。在 prefill 阶段，来自目标模型若干层 $\{l_1,\ldots,l_m\}$ 的隐藏状态被拼接起来，再投影到草稿模型的隐藏空间（这一机制称为 <b>KV Injection</b>）：</p>
+<div style="overflow-x: auto;">
+$$
+H_{\mathrm{ctx}}=
+\operatorname{RMSNorm}\!\left(
+W_c[H^{(l_1)};\ldots;H^{(l_m)}]
+\right)
+\tag{2}
+$$</div>
+<p>其中，$W_c\in\mathbb R^{d\times md}$ 是一个共享投影矩阵。这些上下文特征会被注入每一层草稿层，具体做法是，沿 key 和 value 的序列维，将它们与草稿块表示拼接：</p>
+<div style="overflow-x: auto;">
+$$
+K_i=[W_i^K H_{\mathrm{ctx}};W_i^K H_d],
+\qquad
+V_i=[W_i^V H_{\mathrm{ctx}};W_i^V H_d]
+\tag{3}
+$$</div>
+<p>块内所有位置都能够彼此进行双向注意，并同时关注所注入的目标模型上下文。</p>
+<p>草稿模型与目标模型共享 embedding 层和 LM Head。草稿模型的输入由一个 anchor token 以及紧随其后的 $\gamma$ 个 mask token 组成，即$[\text{anchor}, \text{mask}_1,…, \text{mask}_\gamma]$，并通过一次前向传播为所有 mask 位置产生 logits。由于无论 block size 多大，并行草稿生成都只需要一次前向传播，因此在相同的延迟预算下，DFlash 可以采用比自回归草稿模型更深的架构。</p>
+<h2 id="3-dspark-架构">3. DSpark 架构<a hidden class="anchor" aria-hidden="true" href="#3-dspark-架构">#</a></h2>
+<p>DSpark 的总体结构如图 1 所示。回顾公式1，投机解码的单 token 延迟为</p>
+$$
+L=\frac{T_{\mathrm{draft}}+T_{\mathrm{verify}}}{\tau}.
+$$<p>自回归草稿模型能够获得较高的接受长度 $\tau$，但要付出 $T_{\mathrm{draft}}\propto\gamma$ 的代价；并行草稿模型将 $T_{\mathrm{draft}}$ 压缩为单次前向传播，却因为各位置相互独立地进行预测而牺牲了 $\tau$。与此同时，固定验证长度会把 $T_{\mathrm{verify}}$ 浪费在低置信度的后缀 token 上，因为这些 token 几乎必然会被拒绝。DSpark 通过两个相补的组件解决上述局限：</p>
+<ul>
+<li><b><span class="red">Semi-autoregressive generation</span></b>。并行主干（复用 DFlash）承担大部分草稿计算，使草稿模型的生成耗时 $T_{\mathrm{draft}}$ 基本不随草稿 token 个数 $\gamma$ 的增长而增长。随后，通过一个轻量级串行模块在草稿 token 之间注入依赖关系，以极小的额外延迟提高草稿质量，进而提高 $\tau$。</li>
+<li><b><span class="red">Confidence-scheduled verification</span></b>。通过一个置信度头（Confidence Head）估计各位置的接受概率，硬件感知调度器利用这些估计放弃低置信度后缀 token，从而减少不必要的验证计算（尽量避免“占着茅坑不拉屎”所造成的浪费）。</li>
+</ul>
+<p><img loading="lazy" src="/posts/dspark/images/image00.png"></p>
+<h3 id="31-semi-autoregressive-generation">3.1 Semi-Autoregressive Generation<a hidden class="anchor" aria-hidden="true" href="#31-semi-autoregressive-generation">#</a></h3>
+<p>并行草稿模型在一次前向传播中产生全部 $\gamma$ 个草稿位置的 logits，这 $\gamma$ 个草稿 token 之间并没有因果关系。当上下文允许多种合理续写时，例如 <code>of course</code> 和 <code>no problem</code>，并行草稿模型可能生成 <code>of problem</code> 或 <code>no course</code> 这类不连贯组合。因此，接受率会迅速衰减，同时浪费草稿计算和验证计算。为此，我们采用一种半自回归结构，把草稿生成拆成两个阶段。</p>
+<p><b>并行阶段。</b> 并行主干网络（DFlash）对整个块执行一次前向传播，产生隐藏状态 $h_1,\ldots,h_\gamma$ 和基础 logits $U_1,\ldots,U_\gamma$。我们对原始 DFlash 主干做了一处很小的修改：原始方法输入 1 个 anchor token 加 $\gamma$ 个 mask token，并且只预测 mask 位置；我们则把 anchor 本身也视为第一个预测位置，因此只需输入 $\gamma$ 个 token（1  anchor token + $\gamma-1$ masks），便能得到 $\gamma$ 组草稿 logits。</p>
+<p><b>串行阶段。</b> 串行阶段在基础 logits 上叠加一个依赖前缀的偏置 $B_k(x_0,x_{&lt;k},x_k)$，使每个草稿位置能够以块内此前已经采样出的 token 为条件。</p>
+$$
+P(X\mid x_0)=\prod_{k=1}^{\gamma}p_k(x_k\mid x_0,x_{&lt;k}),
+$$<div style="overflow-x: auto;">
+$$
+p_k(v\mid x_0,x_{&lt;k})=
+\frac{\exp\!\left(U_k(v)+B_k(x_0,x_{&lt;k},v)\right)}
+{\sum_{u\in\mathcal V}\exp\!\left(U_k(u)+B_k(x_0,x_{&lt;k},u)\right)}.
+\tag{4}
+$$</div>
+<p>其中，$x_0$ 表示上一轮验证产生的 anchor token，$U_k$ 是并行主干网络在位置 $k$ 产生的基础 logit 向量，$\mathcal V$ 是词表。推理时，串行模块按照 $p_k(\cdot\mid x_0,x_{&lt;k})$ 从左到右进行采样。由于该采样过程天然是顺序执行的，串行模块必须在计算上足够轻量，即满足 $T_{\mathrm{sequential}}\ll T_{\mathrm{parallel}}$，从而使总草稿延迟仍然主要由并行阶段决定。</p>
+<p>下面给出串行模块的两种具体实现。</p>
+<p><b>Markov Head。</b> <span class="red">Markov 假设当前 token 仅依赖其紧邻的前一个 token，于是转移偏置退化成一阶转移 $B(x_{k-1},x_k)$</span>。<span class="red">已知并行主干得到 $\gamma$ 个 hidden state（$h_1, h_2, ..., h_{\gamma}$） 和 base logits （$U_1, U_2, ..., U_{\gamma}$）</span>。假设 $\gamma=4$，前一轮最后一个已经提交的 token 为 anchor A，则本轮 drafter 的输入为 <code>[A, MASK, MASK, MASK]</code>。drafter 一次 forward 并行得到：</p>
+<div class="highlight"><div class="chroma">
+<table class="lntable"><tr><td class="lntd">
+<pre tabindex="0" class="chroma"><code><span class="lnt">1
+</span></code></pre></td>
+<td class="lntd">
+<pre tabindex="0" class="chroma"><code class="language-txt" data-lang="txt"><span class="line"><span class="cl">h₁, h₂, h₃, h₄
+</span></span></code></pre></td></tr></table>
+</div>
+</div><p>然后<b>通过与目标模型共享的 LM Head</b> 得到 logits：</p>
+<div class="highlight"><div class="chroma">
+<table class="lntable"><tr><td class="lntd">
+<pre tabindex="0" class="chroma"><code><span class="lnt">1
+</span></code></pre></td>
+<td class="lntd">
+<pre tabindex="0" class="chroma"><code class="language-txt" data-lang="txt"><span class="line"><span class="cl">base_logits₁, base_logits₂, base_logits₃, base_logits₄
+</span></span></code></pre></td></tr></table>
+</div>
+</div><p>由于这部分是并行生成的，假设此时仅基于这些 base_logits 来采样，其概率分布接近：</p>
+<div class="highlight"><div class="chroma">
+<table class="lntable"><tr><td class="lntd">
+<pre tabindex="0" class="chroma"><code><span class="lnt">1
+</span><span class="lnt">2
+</span><span class="lnt">3
+</span><span class="lnt">4
+</span></code></pre></td>
+<td class="lntd">
+<pre tabindex="0" class="chroma"><code class="language-txt" data-lang="txt"><span class="line"><span class="cl">y₁ ~ p₁(y | prefix)
+</span></span><span class="line"><span class="cl">y₂ ~ p₂(y | prefix)
+</span></span><span class="line"><span class="cl">y₃ ~ p₃(y | prefix)
+</span></span><span class="line"><span class="cl">y₄ ~ p₄(y | prefix)
+</span></span></code></pre></td></tr></table>
+</div>
+</div><p>而标准的自回归生成应该是：</p>
+<div class="highlight"><div class="chroma">
+<table class="lntable"><tr><td class="lntd">
+<pre tabindex="0" class="chroma"><code><span class="lnt">1
+</span><span class="lnt">2
+</span><span class="lnt">3
+</span><span class="lnt">4
+</span></code></pre></td>
+<td class="lntd">
+<pre tabindex="0" class="chroma"><code class="language-txt" data-lang="txt"><span class="line"><span class="cl">y₁ ~ p(y | prefix)
+</span></span><span class="line"><span class="cl">y₂ ~ p(y | prefix, y₁)
+</span></span><span class="line"><span class="cl">y₃ ~ p(y | prefix, y₁, y₂)
+</span></span><span class="line"><span class="cl">y₄ ~ p(y | prefix, y₁, y₂, y₃)
+</span></span></code></pre></td></tr></table>
+</div>
+</div><p>所以，<b>需要在 logits -&gt; probs 这个阶段，对 base_logits 增加偏置，使得任意位置 k 的分布尽可能接近目标模型</b>。<b>这就是“修正”的含义</b>。对于 Markov Head，<b>要修正位置 k 的 token </b>$x_k$<b>，只关注其前一个位置的 token </b>$x_{k-1}$<b>，而不是重新处理完整的上下文</b>。具体来说，通过偏置 $B(x_{k-1}, x_k)$ 来修正当前 token 的采样概率，即对应前面图 1 中第 ② 部分的 sequentioal block。</p>
+<div class="highlight"><div class="chroma">
+<table class="lntable"><tr><td class="lntd">
+<pre tabindex="0" class="chroma"><code><span class="lnt">1
+</span><span class="lnt">2
+</span><span class="lnt">3
+</span><span class="lnt">4
+</span></code></pre></td>
+<td class="lntd">
+<pre tabindex="0" class="chroma"><code class="language-txt" data-lang="txt"><span class="line"><span class="cl">base_logits             base_logits
+</span></span><span class="line"><span class="cl">   |                       | + bias
+</span></span><span class="line"><span class="cl">   | softmax()    ==&gt;      | softmax()
+</span></span><span class="line"><span class="cl"> probs                   probs&#39;
+</span></span></code></pre></td></tr></table>
+</div>
+</div><p>举个例子，假设并行主干对位置 2 给出的基础 logits 是：</p>
+<table>
+  <thead>
+      <tr>
+          <th>候选 token</th>
+          <th>基础 logit $U_2$</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>course</td>
+          <td>1.5</td>
+      </tr>
+      <tr>
+          <td>problem</td>
+          <td>1.4</td>
+      </tr>
+  </tbody>
+</table>
+<p>因为并行主干不知道位置 1 最终会选择什么，所以两个候选分数非常接近。经过 softmax 后，大约是：</p>
+<table>
+  <thead>
+      <tr>
+          <th>候选 token</th>
+          <th>基础概率</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>course</td>
+          <td>52.5%</td>
+      </tr>
+      <tr>
+          <td>problem</td>
+          <td>47.5%</td>
+      </tr>
+  </tbody>
+</table>
+<p>根据前面的介绍，此时，我们要关注位置 1 实际采样的 token 是什么。假设位置 1 实际采样出 <code>of</code>，Markov head 根据 <code>of</code> 给出修正分数 $B(\text{of}, x_k)$：</p>
+<table>
+  <thead>
+      <tr>
+          <th>候选 token</th>
+          <th>Markov 修正 $B(\text{of}, x_k)$</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>course</td>
+          <td>+1.2</td>
+      </tr>
+      <tr>
+          <td>problem</td>
+          <td>-0.8</td>
+      </tr>
+  </tbody>
+</table>
+<p>把修正分数加到 base_logits 上，则有：</p>
+<table>
+  <thead>
+      <tr>
+          <th>候选 token</th>
+          <th>基础 logit</th>
+          <th>Markov 修正</th>
+          <th>最终 logit</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>course</td>
+          <td>1.5</td>
+          <td>+1.2</td>
+          <td>2.7</td>
+      </tr>
+      <tr>
+          <td>problem</td>
+          <td>1.4</td>
+          <td>-0.8</td>
+          <td>0.6</td>
+      </tr>
+  </tbody>
+</table>
+<p>基于最终 logit 进行 softmax，选&quot;course&quot;的概率提升至 89%，而选&quot;problem&quot;的概率降低至 11%（注：数值仅作为示意，非严格计算）。于是，在已知前一个 token 为 &quot;of&quot; 的情况下，更容易生成&quot;of course&quot;，而不是&quot;of problem&quot;。</p>
+<p>在理解了上面这个示例后，<span class="red">问题的关键实际上就变成了如何计算修正分数 $B(x_{k-1}, x_k)$。换句话说，这个偏置究竟是怎么来的？</span>简单来说，<span class="red">修正分数是从训练中学到的。如果词表大小为 $V$，最直接的方法是训练一个完整的 token 转移矩阵：$B\in\mathbb{R}^{V\times V}$。其中，$B[i,j]$ 表示若前一个 token 为 $i$、当前候选 token 为 $j$ 时，如何对候选 token $j$ 进行修正（即加多少分或扣多少分）</span>。</p>
+<p>例如：</p>
+<table>
+  <thead>
+      <tr>
+          <th>前一个 token \ 当前候选</th>
+          <th>course</th>
+          <th>problem</th>
+          <th>day</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>of</td>
+          <td>+1.2</td>
+          <td>-0.8</td>
+          <td>-0.1</td>
+      </tr>
+      <tr>
+          <td>no</td>
+          <td>-0.6</td>
+          <td>+1.1</td>
+          <td>-0.3</td>
+      </tr>
+      <tr>
+          <td>every</td>
+          <td>-0.4</td>
+          <td>-0.5</td>
+          <td>+1.3</td>
+      </tr>
+  </tbody>
+</table>
+<p>于是有：$B(\text{of},\text{course})=1.2$。</p>
+<p>但是，词表大小 $V$ 很大，导致完整的 $V\times V$ 矩阵太大，所以 DSpark 使用低秩分解：$B=W_1W_2$。其中 $W_1\in\mathbb{R}^{V\times r}, W_2\in\mathbb{R}^{r\times V}$，默认 $r = 256$ 。</p>
+<p>给定前一个 token $x_{k-1}$，修正向量的计算公式为：</p>
+$$
+B(x_{k-1},\cdot) =W_1[x_{k-1}]W_2
+$$<p>同样地，以一个例子来观察这个计算过程实际表示什么？假设 $x_{k-1} = \text{of}$。</p>
+<ul>
+<li>
+<p>第一步：从$W_1$ 中查找 &quot;of&quot; 的向量，即 $e_{\text{of}}=W_1[\text{of}]$，这是一个 256 维向量。这步相当于一次 lookup；</p>
+</li>
+<li>
+<p>第二步：乘以 $W_2$，$B(\text{of},\cdot)=e_{\text{of}}W_2$，输出一个 V 维向量。这个 V 维向量中的每个分数对应词表中的一个 token 的 logit bias；</p>
+</li>
+<li>
+<p>第三步：把步骤2得到的偏置 $B(\text{of},\cdot)$ 加到并行主干生成的 base_logits 上。假设并行主干给位置 $k$ 的基础 logits 是 $U_k$，则最终得到的修正后的概率为（即，前面的公式 4）：</p>
+$$
+  p_k=\operatorname{softmax}\left(U_k+B(\text{of},\cdot)\right)
+  $$</li>
+</ul>
+<p>总结来说，<span class="red">Markov head 需要学习 $W_1$ 和 $W_2$ 。它学到的是“在并行主干预测的基础上，前一个 token 对当前 token 应该产生多大影响”的数值化表示。</span></p>
+<p><b>RNN Head。</b> Markov Head 仅关注紧邻的前一个位置，位置 $k$ 无法访问 $x_{k-1}$ 之前的 token。RNN 头通过维护循环状态 $s_k$ 放宽了这一限制，该状态会累计块内的完整前缀历史。每一步中，模块把当前状态 $s_{k-1}\in\mathbb R^r$、前一个 token 的 embedding $W_1[x_{k-1}]\in\mathbb R^r$ 以及主干网络隐藏状态 $h_k\in\mathbb R^d$ 拼接为</p>
+$$
+z_k=[s_{k-1};W_1[x_{k-1}];h_k]\in\mathbb R^{2r+d},
+$$<p>随后执行一次门控更新：</p>
+<div style="overflow-x: auto;">
+$$
+s_k=\sigma(W_gz_k)\odot s_{k-1}
++\left(1-\sigma(W_gz_k)\right)\odot\tanh(W_cz_k),
+$$</div>
+$$
+B_k(x_{&lt;k},\cdot)=W_2^\top\tanh(W_oz_k).
+\tag{6}
+$$<p>其中 $W_g,W_c,W_o\in\mathbb R^{r\times(2r+d)}$。三者由一个线性投影联合参数化，再拆分成门控、候选状态和输出三个分量。初始状态 $s_0$ 设为零。</p>
+<p>简而言之，RNN 维护一个块内 recurrent state，能够利用完整的草稿前缀，而不仅仅看前一个 token。需要注意的是，实验表明 RNN 只在较长草稿块上略优于 Markov Head，但实现更复杂、部署属性较差，因此生产版本采用 Markov Head。</p>
+<h3 id="32-confidence-scheduled-verification">3.2 Confidence-Scheduled Verification<a hidden class="anchor" aria-hidden="true" href="#32-confidence-scheduled-verification">#</a></h3>
+<p>半自回归架构使 DSpark 能够高效生成较大的草稿块。然而，<b>生成更多草稿 token 并不意味着就能获得更高的端到端加速比。不加区分地验证整个草稿块，反而可能降低系统总吞吐，尤其是在高并发场景下</b>。</p>
+<p>这个性能瓶颈来自两个相互作用的因素。<span class="red">第一，在数据层面，不同领域的草稿接受率天然不同：代码等结构化文本通常具有较高接受率，而开放式聊天的接受率明显较低。第二，在系统层面，额外验证一个 token 的实际代价严格取决于系统的实际负载。系统负载较轻时，即便额外验证的 token 最终被拒绝，代价也很小；但在高并发部署中，每一次无效验证都会占用目标模型的 batch 容量，而这些容量原本可以服务其他活跃的请求。</span></p>
+<p>因此，要充分释放大草稿块的潜力，需要一个更加精细化的机制，DSpark 的做法是——<b>只把目标模型的计算分配给具有正期望收益的 token</b>。为实现这一目标，包含两个方面：<span class="red">置信度头预测前缀存活概率，硬件感知前缀调度器根据当前系统负载动态决定最优验证长度</span>。</p>
+<h4 id="321-confidence-head">3.2.1 Confidence Head<a hidden class="anchor" aria-hidden="true" href="#321-confidence-head">#</a></h4>
+<p>Confidence Head 为第 k 个草稿位置预测一个置信度 $c_k\in(0,1)$，它表示在前 k-1 个 token 已经被全部接受的情况下，第 k 个草稿 token 被接受的概率。这是一个条件概率，即：</p>
+<div style="overflow-x: auto;">
+$$
+c_k=P(\text{第 }k\text{ 个草稿 token 被接受}\mid\text{前 }k-1\text{ 个 token 已全部被接受})
+$$</div>
+<p>假设 DSpark 预测出 $c_1=0.9$，$c_2=0.8$，$c_3=0.5$，其含义是：</p>
+<ul>
+<li>$x_1$：90% 概率通过；</li>
+<li>在 $x_1$ 已通过的条件下，$x_2$ 有 80% 概率通过；</li>
+<li>在 $x_1,x_2$ 都通过的条件下，$x_3$ 有 50% 概率通过。</li>
+</ul>
+<p>那么，第一个 token 的生存概率：$a_1=c_1=0.9$</p>
+<p>第二个 token 的生存概率：$a_2=c_1c_2=0.9\times0.8=0.72$</p>
+<p>第三个 token 的生存概率：$a_3=c_1c_2c_3=0.9\times0.8\times0.5=0.36$</p>
+<p>因此有：</p>
+<table>
+  <thead>
+      <tr>
+          <th>位置</th>
+          <th>条件接受概率 $c_k$</th>
+          <th>前缀生存概率 $a_k$</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>$x_1$</td>
+          <td>0.90</td>
+          <td>0.90</td>
+      </tr>
+      <tr>
+          <td>$x_2$</td>
+          <td>0.80</td>
+          <td>0.72</td>
+      </tr>
+      <tr>
+          <td>$x_3$</td>
+          <td>0.50</td>
+          <td>0.36</td>
+      </tr>
+  </tbody>
+</table>
+<p>论文把这个累乘概率定义为<b>前缀生存概率(prefix survival probability)</b>，即：</p>
+$$
+a_k=\prod_{i=1}^{k}c_i
+$$<p>那么，前缀生存概率有什么用？</p>
+<p>假设目标模型验证前三个草稿 token，可能出现：</p>
+<div class="highlight"><div class="chroma">
+<table class="lntable"><tr><td class="lntd">
+<pre tabindex="0" class="chroma"><code><span class="lnt">1
+</span><span class="lnt">2
+</span><span class="lnt">3
+</span></code></pre></td>
+<td class="lntd">
+<pre tabindex="0" class="chroma"><code class="language-txt" data-lang="txt"><span class="line"><span class="cl">只接受 x₁
+</span></span><span class="line"><span class="cl">接受 x₁、x₂
+</span></span><span class="line"><span class="cl">接受 x₁、x₂、x₃
+</span></span></code></pre></td></tr></table>
+</div>
+</div><p>设最终接受的草稿 token 数为 N。这里引入一个关键的公式，即：</p>
+<div style="overflow-x: auto;">
+$$
+E[N]=P(N\ge1)+P(N\ge2)+P(N\ge3)
+$$</div>
+<blockquote>
+<p>注：该公式称为 <a href="https://en.wikipedia.org/wiki/Expected_value#Tail-sum_formula">tail-sum formula</a>。简单来说，如果 N 表示“成功了多少个”，那么“成功数量的期望”等于“至少成功 1 个的概率 + 至少成功 2 个的概率 + 至少成功 3 个的概率...”。<br /><br />例如，这里的 N 表示一次 speculative decoding 最终接受了多少个草稿 token。</p>
+</blockquote>
+<p>而：<span style="display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle;">$P(N\ge1)=a_1,  P(N\ge2)=a_2, P(N\ge3)=a_3$</span></p>
+<p>所以有：$E[N]=a_1+a_2+a_3$</p>
+<p>带入前面的例子，则有：$E[N]=0.9+0.72+0.36=1.98$</p>
+<p>也就是说，目标模型验证这 3 个草稿 token，预计平均接受 1.98 个 token。这就是 confidence head 的关键作用，即——<b>计算出每个位置草稿 token 的条件接收概率 </b>$c_k$<b>，就能计算出相应的前缀生存概率，进而调度器就能估算出验证一段前缀能换回多少 accepted tokens</b>。</p>
+<p>理解了这样的整体脉络后，我们重新回到问题的起点，即，到底如何计算 $c_k$？</p>
+<p>直接给公式：</p>
+$$
+c_k=\sigma\left(w^\top[h_k;W_1[x_{k-1}]]\right) \tag{7}
+$$<p>解释如下：</p>
+<ul>
+<li>$h_k$ 是并行主干在位置 k 输出的 hidden state，可以将其理解为并行主干对“当前位置是什么情况”的表示。</li>
+<li>$W_1[x_{k-1}]$ 就是 Markov head 使用的 Markov embedding，表示前一个实际 token 的信息，这里是一次 embedding lookup 操作。</li>
+<li>$[h_k;W_1[x_{k-1}]]$ 表示将两个向量拼接起来，确保 confidence head 能同时看到全局上下文和当前位置状态信息 $h_k$ 和 实际选择的局部生成路径信息 $W_1[x_{k-1}]$。</li>
+<li>然后用一个可学习的向量 $w$ 做线性投影 $z_k=w^\top[h_k;W_1[x_{k-1}]]$，得到一个实数 $z_k$。</li>
+<li>最后经过 sigmoid，把任意实数转换到 0 和 1 之间：</li>
+</ul>
+$$
+c_k=\sigma(z_k)=\frac{1}{1+\exp(-z_k)}
+$$<p>论文实验得出，confidence head 预测的接受率要比实际的接受率偏高。如下所示：</p>
+<p><img loading="lazy" src="/posts/dspark/images/image01.png"></p>
+<p>在上图中，横轴表示的是“预测接受概率”，纵轴表示的是“实际观察得到的接受率”。理想情况就是对角线，表示预测接受概率与实际的接受率完全一致，即图中的虚线所表示的。但实际情况是，曲线整体位于对角线下方，我们以 Position 3 黄色曲线（即修正前）为例，如点(0.6, 0.5)，它表明模型预测有60%概率接受，但实际上只有50%概率接受，这就是论文中提到的 over-confident 问题。</p>
+<p>再回顾一下前缀生存概率的概念，由于前缀生存概率是由条件接受概率 $c_k$ 累乘得到的，$c_k$ 过度自信会进一步放大误差。为了解决这个问题，DSpark 进一步提出了 <b>Sequential Temperature Scaling(STS)</b>，对置信度进行校准。那么，什么是 Sequential Temperature Scaling？</p>
+<p>由于置信度$c_k$ 存在过度自信的问题，我们需要人为地拉低 $c_k$ 的值，也就是在 sigmoid 之前除以一个温度值 $T$，其中 $T>1$。这就是 Temperature Scaling。比如，原 $c=\sigma(3)\approx0.953$，取 $T= 2$，则有 $\hat c = \sigma(3/2) = \sigma(1.5)\approx0.818$。校准后，置信度降低，更加接近真实情况。</p>
+<h4 id="322-hardware-aware-prefix-scheduler">3.2.2 Hardware-Aware Prefix Scheduler<a hidden class="anchor" aria-hidden="true" href="#322-hardware-aware-prefix-scheduler">#</a></h4>
+<p>既有方法通常对置信度分数施加静态阈值来决定验证长度。这种方法在隔离的单请求假设下有效，但在高并发生产系统中可能是次优的，因为验证一个草稿 token 的效用高度依赖当前系统负载。</p>
+<p>为解决上述问题，我们把<span class="red">验证长度的选择表述成一个全局吞吐量最大化问题</span>，如算法 1 所示。</p>
+<p><b>输入</b>：活跃请求 $r\in\{1,\ldots,R\}$；每个请求的置信度序列 $c_{r,1},\ldots,c_{r,\gamma}$；离线测得的 step curve $\mathrm{SPS}(B)$。</p>
+<p><b>输出</b>：每个请求被选中的前缀长度 $\ell_1^*,\ldots,\ell_R^*$。</p>
+<p><img loading="lazy" src="/posts/dspark/images/image02.png"></p>
+<p>考虑一个含 $R$ 个活跃请求的 batch。对请求 $r$，令 $c_{r,1},\ldots,c_{r,\gamma}$ 为各位置的置信度估计，令 $\ell_r\in\{0,\ldots,\gamma\}$ 表示动态调整后的验证长度。由于投机解码只会动态接受一段连续的草稿前缀，位置 $j$ 的存活概率是累计乘积</p>
+$$
+a_{r,j}=\prod_{i\le j}c_{r,i}.
+$$<p>在一次验证步骤中，送入目标模型的总 batch 大小为（以 token 数计）：</p>
+$$
+B=\sum_{r=1}^{R}(1+\ell_r),
+$$<p>成功产出的 token 数的期望为：</p>
+$$
+\tau=\sum_{r=1}^{R}\left(1+\sum_{j=1}^{\ell_r}a_{r,j}\right).
+$$<p>这里的 $\sum_{j=1}^{\ell_r}a_{r,j}$ 就是前面介绍过的 tail-sum formula，也就是，对于目标模型验证的 $\ell_r$ 个候选 token，预计被接受的 token 数量的数学期望。</p>
+<p>令 $\mathrm{SPS}(B)$ 表示前向传播 batch 大小为 $B$ 时的系统吞吐，单位为“step/s”。该容量曲线只在系统初始化时测量一次，并存储成一个成本查找表。调度器通过动态选择验证长度 $\ell_1,\ldots,\ell_R$，最大化预期系统级 token 吞吐：</p>
+$$
+\Theta=\tau\cdot\mathrm{SPS}(B).
+$$<blockquote>
+<p>$\operatorname{SPS}(B)$<b> 表示 target model 每秒能执行多少轮 forward，</b>$\tau$<b> 表示 target model 一轮 forward 能接收/推进多少个 draft token。所以，</b>$\Theta$<b> 本质上就是 “每轮产量” × ”每秒执行的轮数” = “每秒总产量”，即系统的吞吐</b>。</p>
+</blockquote>
+<p>假设当前只有两个请求 $A,B$，每个请求最多有 3 个草稿 token。它们的条件接受概率分别为：</p>
+<div style="overflow-x: auto;">
+$$
+c_A=(0.9,0.8,0.5),\qquad c_B=(0.8,0.7,0.6).
+$$</div>
+<p>先计算前缀存活概率：</p>
+<div style="overflow-x: auto;">
+$$
+a_{A,1}=0.9,\quad
+a_{A,2}=0.9\times0.8=0.72,\quad
+a_{A,3}=0.9\times0.8\times0.5=0.36;
+$$</div>
+<div style="overflow-x: auto;">
+$$
+a_{B,1}=0.8,\quad
+a_{B,2}=0.8\times0.7=0.56,\quad
+a_{B,3}=0.8\times0.7\times0.6=0.336.
+$$</div>
+<p>这些数值的含义是：</p>
+<ul>
+<li>$a_{A,2}=0.72$：请求 A 的前两个草稿 token 全部被接受的概率是 72%；</li>
+<li>把请求 A 的验证长度从 1 扩到 2，额外产生一个 token 的期望收益就是 0.72；</li>
+<li>因此，每个 $a_{r,j}$ 都可以理解成“多花一个 Target 验证位置能够获得的期望 token 收益”。</li>
+</ul>
+<p>把所有候选按收益降序排列：</p>
+<div style="overflow-x: auto;">
+$$
+A_1(0.90),\ B_1(0.80),\ A_2(0.72),\ B_2(0.56),\ A_3(0.36),\ B_3(0.336).
+$$</div>
+<p>真实问题中，送入目标模型验证的 batch 大小 $B$ 不是预先固定的。验证更多草稿 token 会增加期望收益 $\tau$，但也会使目标模型的 batch 变大，降低每秒能执行的 step 数 $\mathrm{SPS}(B)$。</p>
+<p>假设某硬件 profile 如下：</p>
+<table>
+  <thead>
+      <tr>
+          <th>B</th>
+          <th>SPS(B)</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>2</td>
+          <td>100 step/s</td>
+      </tr>
+      <tr>
+          <td>3</td>
+          <td>90 step/s</td>
+      </tr>
+      <tr>
+          <td>4</td>
+          <td>82 step/s</td>
+      </tr>
+      <tr>
+          <td>5</td>
+          <td>74 step/s</td>
+      </tr>
+      <tr>
+          <td>6</td>
+          <td>65 step/s</td>
+      </tr>
+  </tbody>
+</table>
+<p>从不验证任何草稿 token 开始：</p>
+<table>
+  <thead>
+      <tr>
+          <th>新加入的位置</th>
+          <th>$(\ell_A,\ell_B)$</th>
+          <th>$B$</th>
+          <th>$\tau=1+\sum_{j=1}^{\ell_r}a_{r,j}$</th>
+          <th>$\mathrm{SPS}(B)$</th>
+          <th>$\Theta=\tau \times \mathrm{SPS}(B)$</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>无</td>
+          <td>$(0,0)$</td>
+          <td>2</td>
+          <td>2.00</td>
+          <td>100 step/s</td>
+          <td>200.00 token/s</td>
+      </tr>
+      <tr>
+          <td>$A_1$</td>
+          <td>$(1,0)$</td>
+          <td>3</td>
+          <td>2+0.90=2.90</td>
+          <td>90 step/s</td>
+          <td>261.00 token/s</td>
+      </tr>
+      <tr>
+          <td>$B_1$</td>
+          <td>$(1,1)$</td>
+          <td>4</td>
+          <td>2+0.90+0.80=3.70</td>
+          <td>82 step/s</td>
+          <td>303.40 token/s</td>
+      </tr>
+      <tr>
+          <td>$A_2$</td>
+          <td>$(2,1)$</td>
+          <td>5</td>
+          <td>2+0.90+0.80+0.72=4.42</td>
+          <td>74 step/s</td>
+          <td><b><span class="red">327.08 token/s</span></b></td>
+      </tr>
+      <tr>
+          <td>$B_2$</td>
+          <td>$(2,2)$</td>
+          <td>6</td>
+          <td>2+0.90+0.80+0.72+0.56=4.98</td>
+          <td>65 step/s</td>
+          <td>323.70 token/s</td>
+      </tr>
+  </tbody>
+</table>
+<p>加入 $B_2$ 后，虽然 $\tau$ 从 4.42 增加到 4.98，但 Target 每秒从 74 个 step 降到 65 个 step，最终总吞吐反而下降：$4.98\times65 &lt; 4.42\times74$，因此最优点是：$B^*=5, (\ell_A,\ell_B)=(2,1)$。</p>
+<p>这就是“沿贪心准入路径逐个加入 token，并查询 SPS cost table”的含义：</p>
+<ol>
+<li>全局排序解决“下一个验证位置应该给谁”；</li>
+<li>$\Theta=\tau \times \mathrm{SPS}(B)$ 解决“总共应该加入多少个位置”。</li>
+</ol>
+<p>如果 $\Theta$ 是单峰的，即先上升、到达唯一峰值、随后持续下降，那么第一次发现吞吐下降时就可以安全停止。</p>
+
+
+  </div>
+
+  <footer class="post-footer">
+    <ul class="post-tags">
+      <li><a href="https://kkbill.github.io/tags/llm/">LLM</a></li>
+      <li><a href="https://kkbill.github.io/tags/inference/">Inference</a></li>
+      <li><a href="https://kkbill.github.io/tags/speculative-decoding/">Speculative Decoding</a></li>
+      <li><a href="https://kkbill.github.io/tags/dspark/">DSpark</a></li>
+    </ul>
+<nav class="paginav">
+  <a class="prev" href="https://kkbill.github.io/posts/mtp/">
+    <span class="title">« Prev</span>
+    <br>
+    <span>MTP 论文解读</span>
+  </a>
+  <a class="next" href="https://kkbill.github.io/posts/dflash/">
+    <span class="title">Next »</span>
+    <br>
+    <span>DFlash 论文解读</span>
+  </a>
+</nav>
+
+  </footer>
+</article>
+    </main>
+    
+<footer class="footer">
+        <span>&copy; 2026 <a href="https://kkbill.github.io/">kkBill&#39;s Blog</a></span> · 
+
+    <span>
+        Powered by
+        <a href="https://gohugo.io/" rel="noopener noreferrer" target="_blank">Hugo</a> &
+        <a href="https://github.com/adityatelange/hugo-PaperMod/" rel="noopener" target="_blank">PaperMod</a>
+    </span>
+</footer>
+<a href="#top" aria-label="go to top" title="Go to Top (Alt + G)" class="top-link" id="top-link" accesskey="g">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 6" fill="currentColor">
+        <path d="M12 6H0l6-6z" />
+    </svg>
+</a>
+
+<script>
+    let menu = document.getElementById('menu');
+    if (menu) {
+        
+        const scrollPosition = localStorage.getItem("menu-scroll-position");
+        if (scrollPosition) {
+            menu.scrollLeft = parseInt(scrollPosition, 10);
+        }
+        
+        menu.onscroll = function () {
+            localStorage.setItem("menu-scroll-position", menu.scrollLeft);
+        }
+    }
+
+    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
+        anchor.addEventListener("click", function (e) {
+            e.preventDefault();
+            var id = this.getAttribute("href").substr(1);
+            if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                document.querySelector(`[id='${decodeURIComponent(id)}']`).scrollIntoView({
+                    behavior: "smooth"
+                });
+            } else {
+                document.querySelector(`[id='${decodeURIComponent(id)}']`).scrollIntoView();
+            }
+            if (id === "top") {
+                history.replaceState(null, null, " ");
+            } else {
+                history.pushState(null, null, `#${id}`);
+            }
+        });
+    });
+
+</script>
+<script>
+    var mybutton = document.getElementById("top-link");
+    window.onscroll = function () {
+        if (document.body.scrollTop > 800 || document.documentElement.scrollTop > 800) {
+            mybutton.style.visibility = "visible";
+            mybutton.style.opacity = "1";
+        } else {
+            mybutton.style.visibility = "hidden";
+            mybutton.style.opacity = "0";
+        }
+    };
+
+</script>
+<script>
+    document.getElementById("theme-toggle").addEventListener("click", () => {
+        const html = document.querySelector("html");
+        if (html.dataset.theme === "dark") {
+            html.dataset.theme = 'light';
+            localStorage.setItem("pref-theme", 'light');
+        } else {
+            html.dataset.theme = 'dark';
+            localStorage.setItem("pref-theme", 'dark');
+        }
+    })
+
+</script>
+<script>
+    document.querySelectorAll('pre > code').forEach((codeblock) => {
+        const container = codeblock.parentNode.parentNode;
+
+        const copybutton = document.createElement('button');
+        copybutton.classList.add('copy-code');
+        copybutton.innerHTML = 'copy';
+
+        function copyingDone() {
+            copybutton.innerHTML = 'copied!';
+            setTimeout(() => {
+                copybutton.innerHTML = 'copy';
+            }, 2000);
+        }
+
+        copybutton.addEventListener('click', (cb) => {
+            if ('clipboard' in navigator) {
+                navigator.clipboard.writeText(codeblock.textContent);
+                copyingDone();
+                return;
+            }
+
+            const range = document.createRange();
+            range.selectNodeContents(codeblock);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            try {
+                document.execCommand('copy');
+                copyingDone();
+            } catch (e) { };
+            selection.removeRange(range);
+        });
+
+        if (container.classList.contains("highlight")) {
+            container.appendChild(copybutton);
+        } else if (container.parentNode.firstChild == container) {
+            
+        } else if (codeblock.parentNode.parentNode.parentNode.parentNode.parentNode.nodeName == "TABLE") {
+            
+            codeblock.parentNode.parentNode.parentNode.parentNode.parentNode.appendChild(copybutton);
+        } else {
+            
+            codeblock.parentNode.appendChild(copybutton);
+        }
+    });
+</script>
+</body>
+
+</html>
