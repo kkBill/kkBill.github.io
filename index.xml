@@ -13,42 +13,9 @@
       <link>https://kkbill.github.io/about/</link>
       <pubDate>Mon, 01 Jan 0001 00:00:00 +0000</pubDate>
       <guid>https://kkbill.github.io/about/</guid>
-      <description>&lt;!-- &lt;style&gt;
-/* About 页面专属：封面图片在内容区域右上角 */
-.post-single {
-    position: relative;
-}
-.post-single .entry-cover {
-    position: absolute;
-    top: 0;
-    right: 0;
-    width: 200px;
-    margin: 0;
-    z-index: 10;
-}
-.post-single .entry-cover img {
-    width: 200px;
-    height: 200px;
-    object-fit: cover;
-    box-shadow: 0 2px 10px rgba(0,0,0,0.15);
-}
-.post-single .entry-cover figcaption {
-    display: none;
-}
-/* 内容区域留出右侧空间，避免文字被图片遮挡 */
-.post-single .post-content {
-    padding-right: 220px;
-}
-&lt;/style&gt; --&gt;
-&lt;style&gt;
-/* 缩小封面图片尺寸 */
-.post-single .entry-cover img {
-    max-width: 200px;
-    max-height: 200px;
-    box-shadow: 0 2px 10px rgba(0,0,0,0.15);
-}
-&lt;/style&gt;
-&lt;p&gt;I’m an &lt;span class=&#34;blue&#34;&gt;&lt;strong&gt;AI Agent engineer&lt;/strong&gt;&lt;/span&gt; and &lt;span class=&#34;blue&#34;&gt;&lt;strong&gt;system builder&lt;/strong&gt;&lt;/span&gt; focused on making large language models more reliable, grounded, and capable of autonomous reasoning.&lt;/p&gt;</description>
+      <description>&lt;p&gt;Since late 2025, I have been with the Infrastructure R&amp;amp;D team at &lt;strong&gt;Meituan&lt;/strong&gt;, building AI Agent system and LLM inference serving system.&lt;/p&gt;
+&lt;p&gt;From 2021 to 2025, I worked at &lt;strong&gt;HUAWEI 2012 Lab&lt;/strong&gt; on high-performance database system, including vector database and graph database for end-device.&lt;/p&gt;
+&lt;p&gt;Email: &lt;a href=&#34;mailto:mjy332528@163.com&#34;&gt;mjy332528@163.com&lt;/a&gt;&lt;/p&gt;</description>
     </item>
     <item>
       <title>MTP 论文解读</title>
